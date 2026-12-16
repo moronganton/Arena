@@ -1,3 +1,4 @@
+import { chooseFreeCode } from "./access-code-pick";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 
@@ -207,6 +208,35 @@ export async function listPasscodes(
   return data.list || [];
 }
 
+// Every passcode on a lock, across all pages (listPasscodes reads only the
+// first 100, and a busy lock keeps a season's worth of expired guest codes).
+export async function listAllPasscodes(
+  accessToken: string,
+  lockId: string
+): Promise<Array<{ keyboardPwdId: number; keyboardPwd: string }>> {
+  const all: Array<{ keyboardPwdId: number; keyboardPwd: string }> = [];
+  for (let pageNo = 1; pageNo <= 50; pageNo++) {
+    const params = new URLSearchParams({
+      clientId: CLIENT_ID,
+      accessToken,
+      lockId,
+      pageNo: String(pageNo),
+      pageSize: "100",
+      date: Date.now().toString(),
+    });
+    const res = await fetch(`${BASE_URL}/v3/lock/listKeyboardPwd?${params}`);
+    if (!res.ok) throw new Error(`Failed to list passcodes: ${res.status}`);
+    const data = await res.json();
+    if (data.errcode && data.errcode !== 0) {
+      throw new Error(`TTLock list error ${data.errcode}: ${data.errmsg || "unknown"}`);
+    }
+    const list = data.list || [];
+    all.push(...list);
+    if (list.length < 100 || (data.pages && pageNo >= data.pages)) break;
+  }
+  return all;
+}
+
 // Change the validity period of an existing passcode (requires a gateway)
 export async function changePasscodePeriod(
   accessToken: string,
@@ -268,35 +298,24 @@ export async function deletePasscode(
   }
 }
 
-// Generate a random 4-digit code
-function generateRandomCode(): string {
-  return Math.floor(1000 + Math.random() * 9000).toString();
-}
-
-// Picks a 4-digit code that isn't already active on this lock over an
-// overlapping window. Two different guests holding the identical digits at
-// the same door, at overlapping times, is genuinely ambiguous — whoever's
-// code the lock actually honors, the other one's stops working. The digit
-// space is only 9000 wide, so on a lock accumulating codes over a season
-// this is a real, not theoretical, collision risk.
-async function pickUnusedCode(lockId: string, validFrom: Date, validTo: Date): Promise<string> {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const candidate = generateRandomCode();
-    const clash = await prisma.accessCode.findFirst({
-      where: {
-        lockId,
-        code: candidate,
-        isActive: true,
-        validFrom: { lt: validTo },
-        validTo: { gt: validFrom },
-      },
-      select: { id: true },
-    });
-    if (!clash) return candidate;
+// Picks a 4-digit code that no code on this lock has ever used — expired ones
+// included. Old guests' codes stay on the lock as an audit trail, and a lock
+// that holds an expired entry with the same digits rejects the new guest
+// ("Expired or not yet effective"). See lib/access-code-pick.ts.
+//
+// Checks both StayHQ's records and what is physically on the lock, so codes
+// added by hand in the TTLock app are avoided as well.
+async function pickUnusedCode(lockId: string, ttlockId: string | null, accessToken: string | null): Promise<string> {
+  const rows = await prisma.accessCode.findMany({ where: { lockId }, select: { code: true } });
+  const taken = new Set(rows.map((r) => r.code));
+  if (accessToken && ttlockId) {
+    try {
+      for (const p of await listAllPasscodes(accessToken, ttlockId)) taken.add(String(p.keyboardPwd));
+    } catch (err) {
+      console.error(`[codes] could not read passcodes on lock ${ttlockId}; avoiding StayHQ's own codes only:`, err);
+    }
   }
-  // Astronomically unlikely at 10 attempts against a 9000-value space, but
-  // never silently hand out a code we know collides.
-  throw new Error("Could not find a free access code for this lock — try again.");
+  return chooseFreeCode(taken);
 }
 
 // Main function: generate code + save to DB + email guest.
@@ -323,13 +342,13 @@ export async function generateAccessCode(params: {
   });
   if (!reservation) throw new Error("Reservation not found");
 
-  const code = await pickUnusedCode(params.lockId, params.validFrom, params.validTo);
-  let ttlockKeyId: string | undefined;
-  let lockError: string | null = null;
-
   // Get an access token: either passed in, or from the owner's linked TTLock account
   const accessToken =
     params.accessToken || (await getValidAccessToken(lock.property.ownerId));
+
+  const code = await pickUnusedCode(params.lockId, lock.ttlockId, accessToken);
+  let ttlockKeyId: string | undefined;
+  let lockError: string | null = null;
 
   // If TTLock is connected, push to the physical lock
   if (accessToken && lock.ttlockId) {
