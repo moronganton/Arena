@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireDebugAccess } from "@/lib/debug-auth";
 import { prisma } from "@/lib/prisma";
-import { getValidAccessToken, listAllPasscodes } from "@/lib/ttlock";
+import { getLockTimeFacts, getValidAccessToken, listAllPasscodes } from "@/lib/ttlock";
+import { toCetInputValue } from "@/lib/cet";
 
 // Read-only. Lists every current or upcoming access code whose digits are also
 // held by ANOTHER entry on the same lock (usually an earlier guest's expired
 // code). The lock matches the old entry and refuses the new guest with
 // "Expired or not yet effective", so each hit needs a fresh code before the
 // guest arrives: Delete it on the reservation, then Generate Extra.
+//
+// Also reports, per lock, how it keeps time: the timezone offset TTLock has
+// configured for it and its live clock compared with real Bratislava time.
+// Evidence for the one-hour shift seen on codes created before a clock change.
 //
 //   GET /api/debug/lock-code-collisions
 export async function GET(req: NextRequest) {
@@ -68,7 +73,51 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  const fmtOffset = (ms: number) => {
+    const mins = Math.round(ms / 60000);
+    const sign = mins < 0 ? "-" : "+";
+    const a = Math.abs(mins);
+    return `UTC${sign}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
+  };
+  const myLocks = await prisma.smartLock.findMany({
+    where: { property: { ownerId: userId } },
+    select: { name: true, ttlockId: true, isActive: true, checkInTime: true, checkOutTime: true, property: { select: { name: true } } },
+  });
+  const lockTime = [];
+  for (const l of myLocks) {
+    const row: Record<string, unknown> = {
+      property: l.property.name,
+      lock: l.name,
+      active: l.isActive,
+      checkInTime: l.checkInTime,
+      checkOutTime: l.checkOutTime,
+    };
+    if (!accessToken || !l.ttlockId) {
+      row.error = !accessToken ? "TTLock account not connected" : "not linked to a TTLock device";
+    } else {
+      try {
+        const f = await getLockTimeFacts(accessToken, l.ttlockId);
+        const serverNow = Date.now();
+        row.timezoneConfigured = f.timezoneRawOffsetMs != null ? fmtOffset(f.timezoneRawOffsetMs) : "not reported";
+        row.bratislavaNow = toCetInputValue(new Date(serverNow));
+        if (f.lockClockMs != null) {
+          row.lockClockRawMs = f.lockClockMs;
+          row.lockClockAsBratislavaTime = toCetInputValue(new Date(f.lockClockMs));
+          row.lockClockDriftSeconds = Math.round((f.lockClockMs - serverNow) / 1000);
+        } else {
+          row.lockClockError = f.lockClockError;
+        }
+        row.hasGateway = f.hasGateway === 1;
+        row.batteryPercent = f.electricQuantity;
+      } catch (err) {
+        row.error = err instanceof Error ? err.message : String(err);
+      }
+    }
+    lockTime.push(row);
+  }
+
   return NextResponse.json({
+    lockTime,
     checked: live.length,
     collisions: collisions.length,
     fix: "For each: open the reservation, Delete the code, then Generate Extra — the new code will avoid every PIN on that lock. Send the guest the new code.",

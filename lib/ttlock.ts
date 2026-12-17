@@ -238,6 +238,47 @@ export async function listAllPasscodes(
   return all;
 }
 
+// Read-only facts about how a lock keeps time, for diagnosing validity windows
+// that are off by an hour. Only harmless fields are returned: the raw detail
+// response also carries the lock's keys (lockData, aesKeyStr, adminPwd...),
+// which must never leave the server.
+export async function getLockTimeFacts(
+  accessToken: string,
+  lockId: string
+): Promise<{
+  lockAlias?: string;
+  timezoneRawOffsetMs?: number;
+  hasGateway?: number;
+  electricQuantity?: number;
+  lockClockMs?: number;
+  lockClockError?: string;
+}> {
+  const params = new URLSearchParams({ clientId: CLIENT_ID, accessToken, lockId, date: Date.now().toString() });
+
+  const res = await fetch(`${BASE_URL}/v3/lock/detail?${params}`);
+  if (!res.ok) throw new Error(`Failed to read lock detail: ${res.status}`);
+  const d = await res.json();
+  if (d.errcode && d.errcode !== 0) throw new Error(`TTLock detail error ${d.errcode}: ${d.errmsg || "unknown"}`);
+
+  const facts: Awaited<ReturnType<typeof getLockTimeFacts>> = {
+    lockAlias: typeof d.lockAlias === "string" ? d.lockAlias : undefined,
+    timezoneRawOffsetMs: typeof d.timezoneRawOffset === "number" ? d.timezoneRawOffset : undefined,
+    hasGateway: typeof d.hasGateway === "number" ? d.hasGateway : undefined,
+    electricQuantity: typeof d.electricQuantity === "number" ? d.electricQuantity : undefined,
+  };
+
+  // The lock's own clock, read live through the gateway.
+  try {
+    const q = await fetch(`${BASE_URL}/v3/lock/queryDate?${params}`);
+    const qd = await q.json();
+    if (typeof qd.date === "number") facts.lockClockMs = qd.date;
+    else facts.lockClockError = `TTLock queryDate error ${qd.errcode ?? q.status}: ${qd.errmsg || "no date returned"}`;
+  } catch (err) {
+    facts.lockClockError = err instanceof Error ? err.message : String(err);
+  }
+  return facts;
+}
+
 // Change the validity period of an existing passcode (requires a gateway)
 export async function changePasscodePeriod(
   accessToken: string,
