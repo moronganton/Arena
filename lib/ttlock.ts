@@ -279,6 +279,51 @@ export async function getLockTimeFacts(
   return facts;
 }
 
+export type TTLockRecord = {
+  recordId: number;
+  lockId: number;
+  recordType: number;
+  recordTypeFromLock?: number;
+  success: number;
+  username?: string;
+  keyboardPwd?: string;
+  lockDate: number;
+  serverDate?: number;
+};
+
+// Unlock records the TTLock cloud holds for a lock (it keeps 6 months), oldest
+// pages first as TTLock returns them. Read-only.
+export async function listLockRecords(
+  accessToken: string,
+  lockId: string,
+  startDate: number,
+  endDate: number
+): Promise<TTLockRecord[]> {
+  const all: TTLockRecord[] = [];
+  for (let pageNo = 1; pageNo <= 200; pageNo++) {
+    const params = new URLSearchParams({
+      clientId: CLIENT_ID,
+      accessToken,
+      lockId,
+      startDate: String(startDate),
+      endDate: String(endDate),
+      pageNo: String(pageNo),
+      pageSize: "200",
+      date: Date.now().toString(),
+    });
+    const res = await fetch(`${BASE_URL}/v3/lockRecord/list?${params}`);
+    if (!res.ok) throw new Error(`Failed to list lock records: ${res.status}`);
+    const data = await res.json();
+    if (data.errcode && data.errcode !== 0) {
+      throw new Error(`TTLock records error ${data.errcode}: ${data.errmsg || "unknown"}`);
+    }
+    const list: TTLockRecord[] = data.list || [];
+    all.push(...list);
+    if (list.length < 200 || (data.pages && pageNo >= data.pages)) break;
+  }
+  return all;
+}
+
 // Change the validity period of an existing passcode (requires a gateway)
 export async function changePasscodePeriod(
   accessToken: string,
