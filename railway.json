@@ -5,6 +5,6 @@
   },
   "deploy": {
     "preDeployCommand": ["npx prisma migrate deploy"],
-    "startCommand": "next start"
+    "startCommand": "node --max-old-space-size=512 node_modules/next/dist/bin/next start"
   }
 }
