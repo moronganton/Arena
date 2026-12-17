@@ -10,7 +10,8 @@ import { classifyAttempt, type KnownCode } from "@/lib/lock-attempts";
 // Secrets never leave the server: no PINs (failed attempts are reduced to a
 // category such as "first digit missing"), no super passcode (noKeyPwd), no
 // lock keys, no card/fingerprint numbers, no MAC addresses, no e-mails. Guest
-// names are replaced by the host24 reservation they belong to.
+// names ARE included - this is the host's own record of who had access - both
+// for host24 codes (from the reservation) and hand-made ones (TTLock name).
 //
 //   GET /api/debug/ttlock-full-export
 export const maxDuration = 300;
@@ -99,13 +100,14 @@ export async function GET(req: NextRequest) {
         reservation: {
           select: {
             id: true, status: true, source: true, checkIn: true, checkOut: true, adults: true, children: true,
-            totalAmount: true, currency: true, createdAt: true, guest: { select: { language: true, phone: true } },
+            totalAmount: true, currency: true, createdAt: true, guest: { select: { name: true, language: true, phone: true } },
           },
         },
       },
     });
     const resFacts = (r: (typeof h24)[number]["reservation"]) => ({
       reservationRef: r.id.slice(-8),
+      guestName: r.guest.name,
       status: r.status,
       channel: r.source,
       checkIn: r.checkIn.toISOString().slice(0, 10),
@@ -194,7 +196,8 @@ export async function GET(req: NextRequest) {
       out.passcodes.push({
         lock: lock.name,
         keyboardPwdId: p.keyboardPwdId,
-        name: mine ? "host24 guest code" : maskName(p.keyboardPwdName),
+        name: mine ? mine.reservation.guest.name : maskName(p.keyboardPwdName),
+        createdVia: mine ? "host24" : "TTLock app (by hand)",
         codeLength: digits.length || null,
         keyboardPwdType: p.keyboardPwdType,
         isCustom: p.isCustom,
