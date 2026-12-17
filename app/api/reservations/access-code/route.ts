@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAccessCode, updateAccessCodeValidity, deleteAccessCode } from "@/lib/ttlock";
-import { cetInputValueToUtc, stayDateAtLockTime } from "@/lib/cet";
+import { cetInputValueToUtc } from "@/lib/cet";
+import { codeWindowForStay, lockTimeZone } from "@/lib/code-window";
 
 export async function POST(req: NextRequest) {
   const session = await auth();
@@ -22,8 +23,13 @@ export async function POST(req: NextRequest) {
   if (!lock) return NextResponse.json({ error: "Lock not found" }, { status: 404 });
 
   try {
-    const validFrom = stayDateAtLockTime(reservation.checkIn, lock.checkInTime);
-    const validTo = stayDateAtLockTime(reservation.checkOut, lock.checkOutTime);
+    const { validFrom, validTo } = codeWindowForStay({
+      checkIn: reservation.checkIn,
+      checkOut: reservation.checkOut,
+      checkInTime: lock.checkInTime,
+      checkOutTime: lock.checkOutTime,
+      timeZone: lockTimeZone(reservation.property.timezone),
+    });
 
     const { code, lockError } = await generateAccessCode({
       lockId,

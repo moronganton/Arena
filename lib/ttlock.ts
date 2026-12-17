@@ -1,5 +1,5 @@
 import { chooseFreeCode } from "./access-code-pick";
-import { stayDateAtLockTime } from "./cet";
+import { codeWindowForStay, lockTimeZone } from "./code-window";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 
@@ -524,8 +524,12 @@ export async function autoGenerateCodesForReservation(
   reservationId: string,
   propertyId: string
 ): Promise<{ codes: string[]; errors: string[] }> {
-  const reservation = await prisma.reservation.findUnique({ where: { id: reservationId } });
+  const reservation = await prisma.reservation.findUnique({
+    where: { id: reservationId },
+    include: { property: { select: { timezone: true } } },
+  });
   if (!reservation) return { codes: [], errors: ["Reservation not found"] };
+  const timeZone = lockTimeZone(reservation.property.timezone);
 
   const locks = await prisma.smartLock.findMany({
     where: { propertyId, isActive: true },
@@ -536,8 +540,14 @@ export async function autoGenerateCodesForReservation(
   const errors: string[] = [];
   for (const lock of locks) {
     try {
-      const validFrom = stayDateAtLockTime(reservation.checkIn, lock.checkInTime);
-      const validTo = stayDateAtLockTime(reservation.checkOut, lock.checkOutTime);
+      const { validFrom, validTo, widened } = codeWindowForStay({
+        checkIn: reservation.checkIn,
+        checkOut: reservation.checkOut,
+        checkInTime: lock.checkInTime,
+        checkOutTime: lock.checkOutTime,
+        timeZone,
+      });
+      if (widened) console.log(`[codes] reservation ${reservationId}: code crosses a clock change, window widened by 1h each side`);
       const { code, lockError } = await generateAccessCode({
         lockId: lock.id,
         reservationId,
@@ -748,15 +758,23 @@ export async function updateAccessCodePeriodsForReservation(
 
   const reservation = await prisma.reservation.findUnique({
     where: { id: reservationId },
-    include: { guest: true },
+    include: { guest: true, property: { select: { timezone: true } } },
   });
+  const timeZone = lockTimeZone(reservation?.property.timezone);
 
   const accessToken = await getValidAccessToken(ownerId);
   const lockErrors: string[] = [];
 
   for (const code of codes) {
-    const validFrom = stayDateAtLockTime(checkIn, code.lock.checkInTime);
-    const validTo = stayDateAtLockTime(checkOut, code.lock.checkOutTime);
+    // Recomputed now: the code is re-sent to the lock at this moment, so the
+    // clock-change rule judges against today's offset.
+    const { validFrom, validTo } = codeWindowForStay({
+      checkIn,
+      checkOut,
+      checkInTime: code.lock.checkInTime,
+      checkOutTime: code.lock.checkOutTime,
+      timeZone,
+    });
     const lockError = await applyCodePeriodOnLock(
       code,
       accessToken,

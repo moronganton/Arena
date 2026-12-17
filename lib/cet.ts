@@ -104,17 +104,3 @@ export function cetDayStartInstant(at: Date): Date {
     new Date(Date.UTC(p.year, p.month - 1, p.day))
   );
 }
-
-// A stay date (check-in or check-out day) + a lock's "HH:mm" → the UTC instant
-// that wall-clock time falls on in CET/CEST that day. The calendar day is read
-// in CET, so both a UTC-midnight booking date and a Berlin-midnight one land on
-// the intended day. Used for every code window derived from a booking, so new
-// bookings and date changes get the same lock times.
-export function stayDateAtLockTime(date: Date, timeStr: string): Date {
-  const p = zoneParts(date);
-  const [h, m] = timeStr.split(":").map(Number);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const result = cetInputValueToUtc(`${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(h)}:${pad(m || 0)}`);
-  if (!result) throw new Error(`Invalid lock time "${timeStr}"`);
-  return result;
-}

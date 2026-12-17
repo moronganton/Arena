@@ -1,5 +1,5 @@
 import ical from "node-ical";
-import { stayDateAtLockTime } from "@/lib/cet";
+import { codeWindowForStay, lockTimeZone } from "@/lib/code-window";
 import { prisma } from "@/lib/prisma";
 import { generateAccessCode } from "@/lib/ttlock";
 
@@ -133,11 +133,18 @@ export async function syncChannelIcal(
         for (const lock of channel.property.locks) {
           if (lock.isActive) {
             try {
+              const { validFrom, validTo } = codeWindowForStay({
+                checkIn: event.start,
+                checkOut: event.end,
+                checkInTime: lock.checkInTime,
+                checkOutTime: lock.checkOutTime,
+                timeZone: lockTimeZone(channel.property.timezone),
+              });
               const { lockError } = await generateAccessCode({
                 lockId: lock.id,
                 reservationId: newReservation.id,
-                validFrom: stayDateAtLockTime(event.start, lock.checkInTime),
-                validTo: stayDateAtLockTime(event.end, lock.checkOutTime),
+                validFrom,
+                validTo,
               });
               if (lockError) errors.push(`Lock ${lock.name}: ${lockError}`);
             } catch (err) {
