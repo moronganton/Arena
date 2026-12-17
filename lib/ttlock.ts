@@ -324,6 +324,50 @@ export async function listLockRecords(
   return all;
 }
 
+// Generic read-only TTLock call for diagnostics/exports. Returns the parsed
+// JSON or throws on HTTP/TTLock errors. Callers are responsible for never
+// passing secret fields (lockData, noKeyPwd, aesKeyStr...) onward.
+export async function ttlockRead(
+  accessToken: string,
+  path: string,
+  params: Record<string, string>,
+  method: "GET" | "POST" = "GET"
+): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams({ clientId: CLIENT_ID, accessToken, ...params, date: Date.now().toString() });
+  const res =
+    method === "GET"
+      ? await fetch(`${BASE_URL}${path}?${qs}`)
+      : await fetch(`${BASE_URL}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: qs.toString(),
+        });
+  if (!res.ok) throw new Error(`TTLock ${path}: HTTP ${res.status}`);
+  const data = await res.json();
+  if (data && typeof data.errcode === "number" && data.errcode !== 0) {
+    throw new Error(`TTLock ${path}: ${data.errcode} ${data.errmsg || ""}`.trim());
+  }
+  return data;
+}
+
+// Every item of a paged TTLock list endpoint (pageSize 200).
+export async function ttlockReadAll(
+  accessToken: string,
+  path: string,
+  params: Record<string, string>,
+  maxPages = 100
+): Promise<Record<string, unknown>[]> {
+  const all: Record<string, unknown>[] = [];
+  for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
+    const d = await ttlockRead(accessToken, path, { ...params, pageNo: String(pageNo), pageSize: "200" });
+    const list = (d.list as Record<string, unknown>[]) || [];
+    all.push(...list);
+    const pages = typeof d.pages === "number" ? d.pages : 0;
+    if (list.length < 200 || (pages && pageNo >= pages)) break;
+  }
+  return all;
+}
+
 // Change the validity period of an existing passcode (requires a gateway)
 export async function changePasscodePeriod(
   accessToken: string,
