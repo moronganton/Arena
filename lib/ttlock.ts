@@ -1,4 +1,5 @@
 import { chooseFreeCode } from "./access-code-pick";
+import { stayDateAtLockTime } from "./cet";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 
@@ -388,43 +389,6 @@ export async function generateAccessCode(params: {
   return { code, lockError };
 }
 
-// Parse time string (HH:mm) and apply to a date in CET timezone
-function applyTimeToDateCET(date: Date, timeStr: string): Date {
-  const [hours, minutes] = timeStr.split(":").map(Number);
-
-  // Create a formatter for CET to get the offset
-  const cetFormatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Europe/Berlin', // CET/CEST timezone
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-
-  // Get the CET date parts for our input date
-  const cetParts = cetFormatter.formatToParts(date);
-  const cetYear = parseInt(cetParts.find(p => p.type === 'year')!.value);
-  const cetMonth = parseInt(cetParts.find(p => p.type === 'month')!.value) - 1; // 0-indexed
-  const cetDay = parseInt(cetParts.find(p => p.type === 'day')!.value);
-
-  // Create a new date in UTC that represents the desired CET time
-  // First, create a UTC date for the CET date at 00:00
-  const utcMidnight = new Date(Date.UTC(cetYear, cetMonth, cetDay, 0, 0, 0, 0));
-
-  // Get the offset between UTC and CET for this date (handles DST)
-  const cetMidnightParts = cetFormatter.formatToParts(utcMidnight);
-  const cetMidnightHour = parseInt(cetMidnightParts.find(p => p.type === 'hour')!.value);
-  const offset = cetMidnightHour; // Hours offset from UTC
-
-  // Create the target UTC time by subtracting the offset
-  const result = new Date(Date.UTC(cetYear, cetMonth, cetDay, hours - offset, minutes, 0, 0));
-
-  return result;
-}
-
 // Generate access codes for every active lock on a property (used on new reservations)
 export async function autoGenerateCodesForReservation(
   reservationId: string,
@@ -442,8 +406,8 @@ export async function autoGenerateCodesForReservation(
   const errors: string[] = [];
   for (const lock of locks) {
     try {
-      const validFrom = applyTimeToDateCET(reservation.checkIn, lock.checkInTime);
-      const validTo = applyTimeToDateCET(reservation.checkOut, lock.checkOutTime);
+      const validFrom = stayDateAtLockTime(reservation.checkIn, lock.checkInTime);
+      const validTo = stayDateAtLockTime(reservation.checkOut, lock.checkOutTime);
       const { code, lockError } = await generateAccessCode({
         lockId: lock.id,
         reservationId,
@@ -634,13 +598,17 @@ export async function updateAccessCodeValidity(
   return { ok: lockError === null, lockError };
 }
 
-// Update the validity period of all active access codes for a reservation,
-// both on the physical locks and in the database.
+// The booking's dates changed: move every active code to the new stay, on
+// the physical locks and in the database. checkIn/checkOut are stay DATES —
+// each code gets its own lock's check-in / check-out time on those days, the
+// same window a new booking gets. (Passing bare dates through used to leave
+// codes on a midnight-to-midnight window that died around 01:00 on the night
+// before checkout.)
 export async function updateAccessCodePeriodsForReservation(
   reservationId: string,
   ownerId: string,
-  validFrom: Date,
-  validTo: Date
+  checkIn: Date,
+  checkOut: Date
 ): Promise<string[]> {
   const codes = await prisma.accessCode.findMany({
     where: { reservationId, isActive: true },
@@ -657,6 +625,8 @@ export async function updateAccessCodePeriodsForReservation(
   const lockErrors: string[] = [];
 
   for (const code of codes) {
+    const validFrom = stayDateAtLockTime(checkIn, code.lock.checkInTime);
+    const validTo = stayDateAtLockTime(checkOut, code.lock.checkOutTime);
     const lockError = await applyCodePeriodOnLock(
       code,
       accessToken,

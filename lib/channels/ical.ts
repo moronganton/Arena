@@ -1,4 +1,5 @@
 import ical from "node-ical";
+import { stayDateAtLockTime } from "@/lib/cet";
 import { prisma } from "@/lib/prisma";
 import { generateAccessCode } from "@/lib/ttlock";
 
@@ -135,8 +136,8 @@ export async function syncChannelIcal(
               const { lockError } = await generateAccessCode({
                 lockId: lock.id,
                 reservationId: newReservation.id,
-                validFrom: event.start,
-                validTo: event.end,
+                validFrom: stayDateAtLockTime(event.start, lock.checkInTime),
+                validTo: stayDateAtLockTime(event.end, lock.checkOutTime),
               });
               if (lockError) errors.push(`Lock ${lock.name}: ${lockError}`);
             } catch (err) {
