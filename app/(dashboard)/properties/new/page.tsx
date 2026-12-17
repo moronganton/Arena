@@ -8,6 +8,7 @@ const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "AUD"];
 const TIMEZONES = [
   "UTC", "Europe/London", "Europe/Madrid", "Europe/Paris", "Europe/Berlin",
   "Europe/Rome", "Europe/Lisbon", "Europe/Zurich", "Europe/Amsterdam",
+  "Europe/Bratislava", "Europe/Prague", "Europe/Vienna", "Europe/Budapest",
   "Europe/Bucharest", "America/New_York", "America/Chicago", "America/Los_Angeles",
   "Asia/Dubai", "Asia/Tokyo", "Australia/Sydney",
 ];
