@@ -82,11 +82,26 @@ function computeCityTaxAmount(
 // assumption this code can't verify.
 export function quoteCityTax(
   property: { cityTaxPerNight: number | null; currency: string; cityTaxLogic?: string | null },
-  reservation: { checkIn: Date; checkOut: Date; adults: number; totalAmount?: number | null }
+  reservation: { checkIn: Date; checkOut: Date; adults: number; totalAmount?: number | null; cityTaxAmount?: number | null }
 ): CityTaxQuote | null {
   if (!property.cityTaxPerNight) return null;
   const nights = nightsBetween(reservation.checkIn, reservation.checkOut);
   const guests = reservation.adults;
+  // The channel's own figure wins (Booking.com's "mestská daň" via Smoobu):
+  // it is exactly what the guest was shown, for the guests and rate the
+  // channel used. The property rate below is the fallback for bookings that
+  // don't carry one (direct bookings, other channels).
+  if (reservation.cityTaxAmount != null && reservation.cityTaxAmount > 0) {
+    const amountCents = Math.round(reservation.cityTaxAmount * 100);
+    return {
+      nights,
+      guests,
+      perNightCents: Math.round(amountCents / nights),
+      amountCents,
+      currency: property.currency,
+      description: `as calculated by the booking channel for ${nights} night(s), ${guests} guest(s)`,
+    };
+  }
   const { amount, description } = computeCityTaxAmount(
     property.cityTaxLogic || "per_person_per_night",
     property.cityTaxPerNight,

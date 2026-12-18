@@ -557,6 +557,10 @@ model Reservation {
   children        Int      @default(0)
   totalAmount     Float?
   currency        String   @default("EUR")
+  // City tax as the channel itself calculated it for this booking (e.g.
+  // Booking.com's "mestská daň" line via Smoobu). Preferred over rate x
+  // nights x guests when present - see lib/booking-city-tax.ts.
+  cityTaxAmount   Float?
   specialRequests String?
   internalNotes   String?
   // Unique so a re-import can never quietly create a second reservation for

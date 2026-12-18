@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { cityTaxFromPriceDetails } from "@/lib/booking-city-tax";
 import {
   autoGenerateCodesForReservation,
   revokeAccessCodesForReservation,
@@ -23,6 +24,8 @@ interface SmoobuBooking {
   price?: number;
   currency?: string;
   notice?: string;
+  // Extra charges as text, one per line - e.g. "DPH - EUR 23.14\r\nmestská daň - EUR 30".
+  "price-details"?: string | null;
   // Only present on a fraction of bookings in practice (confirmed: 6 of 22 on
   // a real account) - Smoobu appears to backfill it sometime after the
   // booking first appears, not at creation. Captured for observability only;
@@ -215,6 +218,7 @@ export async function syncSmoobuBookings(userId: string): Promise<{
               source: mapSource(b),
               status,
               specialRequests: b.notice || undefined,
+              cityTaxAmount: cityTaxFromPriceDetails(b["price-details"]) ?? undefined,
               // First observation, if Smoobu already has it at creation time -
               // the more common case per the sample is it appears later, via
               // the update branch below.
@@ -250,6 +254,10 @@ export async function syncSmoobuBookings(userId: string): Promise<{
               children: b.children ?? existing.children,
               totalAmount: b.price ?? existing.totalAmount,
               currency: bookingCurrency,
+              // Refreshed whenever Smoobu sends price details, so a modified
+              // booking (more guests, more nights) carries the new figure.
+              // This also fills it in for stays imported before it existed.
+              ...(b["price-details"] != null ? { cityTaxAmount: cityTaxFromPriceDetails(b["price-details"]) } : {}),
               // Stamp platformCommissionSeenAt only the FIRST time this goes
               // from null to populated - that timestamp is what makes the
               // delay measurable later. A value Smoobu already had is just
