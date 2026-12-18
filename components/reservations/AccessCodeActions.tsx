@@ -2,6 +2,20 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Clock, RefreshCw, AlertTriangle, Check, Trash2 } from "lucide-react";
+import { utcOffsetMinutes } from "@/lib/code-window";
+
+// The form edits CET wall-clock values. If either end falls on the other side
+// of a daylight-saving change from today, TTLock may shift it by an hour on
+// the lock (see lib/code-window.ts) - the host is told, not overridden.
+function crossesClockChange(from: string, to: string): boolean {
+  const off = (v: string) => {
+    const t = Date.parse(`${v}:00Z`);
+    return Number.isNaN(t) ? null : utcOffsetMinutes(new Date(t), "Europe/Berlin");
+  };
+  const now = utcOffsetMinutes(new Date(), "Europe/Berlin");
+  const a = off(from), b = off(to);
+  return (a !== null && a !== now) || (b !== null && b !== now);
+}
 
 interface Props {
   accessCodeId: string;
@@ -157,6 +171,15 @@ export function AccessCodeActions({ accessCodeId, code, lockName, initialFrom, i
         </div>
       </div>
 
+      {crossesClockChange(from, to) && (
+        <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 border border-amber-200 p-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0 mt-0.5" />
+          <p className="text-[11px] text-amber-800">
+            This window crosses a clock change (summer/winter time). The lock may apply it an hour off -
+            consider starting an hour earlier and ending an hour later.
+          </p>
+        </div>
+      )}
       {error && (
         <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-red-50 border border-red-200 p-2">
           <AlertTriangle className="w-3.5 h-3.5 text-red-600 flex-shrink-0 mt-0.5" />

@@ -21,6 +21,17 @@ interface Charge {
   };
 }
 
+interface Unpaid {
+  reservationId: string;
+  guest: string;
+  property: string;
+  checkIn: string;
+  checkOut: string;
+  amountCents: number;
+  currency: string;
+  description: string;
+}
+
 function money(cents: number, currency: string): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
 }
@@ -45,16 +56,52 @@ const STATUS_STYLE: Record<string, { label: string; cls: string; icon: typeof Ch
 // every property, newest first.
 export default function CityTaxPage() {
   const [charges, setCharges] = useState<Charge[]>([]);
+  const [unpaid, setUnpaid] = useState<Unpaid[]>([]);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = () =>
     fetch("/api/city-tax")
       .then((r) => r.json())
-      .then((d) => setCharges(d.charges ?? []))
+      .then((d) => {
+        setCharges(d.charges ?? []);
+        setUnpaid(d.unpaid ?? []);
+      })
       .finally(() => setLoading(false));
+
+  useEffect(() => {
+    load();
   }, []);
 
-  const pending = charges.filter((c) => c.status === "PENDING");
+  // Paid outside Stripe (cash / bank transfer). Two taps: arm, then confirm.
+  async function markPaid(reservationId: string) {
+    if (confirming !== reservationId) {
+      setConfirming(reservationId);
+      return;
+    }
+    setConfirming(null);
+    setBusy(reservationId);
+    setError(null);
+    try {
+      const res = await fetch("/api/city-tax", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId, action: "markPaid" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Could not mark as paid");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not mark as paid");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const unpaidTotal = unpaid.reduce((sum, u) => sum + u.amountCents, 0);
+
   const paidTotal = charges.filter((c) => c.status === "PAID").reduce((sum, c) => sum + c.amountCents, 0);
 
   return (
@@ -66,7 +113,7 @@ export default function CityTaxPage() {
             City tax
           </h1>
           <p className="text-slate-500 text-sm mt-0.5">
-            Every payment link sent, and whether the guest has actually paid.
+            Who still owes city tax, and every payment received.
           </p>
         </div>
         <Link
@@ -78,17 +125,53 @@ export default function CityTaxPage() {
         </Link>
       </div>
 
-      {!loading && charges.length > 0 && (
+      {!loading && (unpaid.length > 0 || charges.length > 0) && (
         <div className="grid grid-cols-2 gap-4 mb-6">
           <div className="bg-white rounded-2xl border border-slate-100 p-4">
-            <p className="text-xs text-slate-500">Awaiting payment</p>
-            <p className="text-2xl font-bold text-amber-600 mt-1">{pending.length}</p>
+            <p className="text-xs text-slate-500">Not paid yet (stays already started)</p>
+            <p className="text-2xl font-bold text-amber-600 mt-1">
+              {unpaid.length} &middot; {money(unpaidTotal, unpaid[0]?.currency || charges[0]?.currency || "EUR")}
+            </p>
           </div>
           <div className="bg-white rounded-2xl border border-slate-100 p-4">
             <p className="text-xs text-slate-500">Collected</p>
             <p className="text-2xl font-bold text-emerald-600 mt-1">
               {money(paidTotal, charges[0]?.currency || "EUR")}
             </p>
+          </div>
+        </div>
+      )}
+
+      {error && <p className="mb-3 text-sm text-red-600">{error}</p>}
+
+      {!loading && unpaid.length > 0 && (
+        <div className="bg-white rounded-2xl border border-amber-200 overflow-hidden mb-6">
+          <p className="px-5 pt-4 pb-2 text-sm font-semibold text-slate-900">Not paid yet</p>
+          <div className="divide-y divide-slate-50">
+            {unpaid.map((u) => (
+              <div key={u.reservationId} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                <Link href={`/reservations/${u.reservationId}`} className="min-w-0 hover:text-indigo-600">
+                  <p className="text-sm font-medium text-slate-900 truncate">{u.guest}</p>
+                  <p className="text-xs text-slate-500 truncate">
+                    {u.property} &middot; {new Date(u.checkIn).toLocaleDateString()} – {new Date(u.checkOut).toLocaleDateString()}
+                  </p>
+                </Link>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-sm font-semibold text-slate-900" title={u.description}>{money(u.amountCents, u.currency)}</span>
+                  <button
+                    onClick={() => markPaid(u.reservationId)}
+                    disabled={busy === u.reservationId}
+                    className={`text-xs font-medium px-2.5 py-1.5 rounded-lg border transition disabled:opacity-50 ${
+                      confirming === u.reservationId
+                        ? "bg-emerald-600 border-emerald-600 text-white"
+                        : "border-slate-200 text-slate-600 hover:border-indigo-200 hover:text-indigo-600"
+                    }`}
+                  >
+                    {confirming === u.reservationId ? "Confirm paid" : "Mark paid"}
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

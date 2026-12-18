@@ -1,3 +1,5 @@
+import { chooseFreeCode } from "./access-code-pick";
+import { codeWindowForStay, lockTimeZone } from "./code-window";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 
@@ -207,6 +209,165 @@ export async function listPasscodes(
   return data.list || [];
 }
 
+// Every passcode on a lock, across all pages (listPasscodes reads only the
+// first 100, and a busy lock keeps a season's worth of expired guest codes).
+export async function listAllPasscodes(
+  accessToken: string,
+  lockId: string
+): Promise<Array<{ keyboardPwdId: number; keyboardPwd: string }>> {
+  const all: Array<{ keyboardPwdId: number; keyboardPwd: string }> = [];
+  for (let pageNo = 1; pageNo <= 50; pageNo++) {
+    const params = new URLSearchParams({
+      clientId: CLIENT_ID,
+      accessToken,
+      lockId,
+      pageNo: String(pageNo),
+      pageSize: "100",
+      date: Date.now().toString(),
+    });
+    const res = await fetch(`${BASE_URL}/v3/lock/listKeyboardPwd?${params}`);
+    if (!res.ok) throw new Error(`Failed to list passcodes: ${res.status}`);
+    const data = await res.json();
+    if (data.errcode && data.errcode !== 0) {
+      throw new Error(`TTLock list error ${data.errcode}: ${data.errmsg || "unknown"}`);
+    }
+    const list = data.list || [];
+    all.push(...list);
+    if (list.length < 100 || (data.pages && pageNo >= data.pages)) break;
+  }
+  return all;
+}
+
+// Read-only facts about how a lock keeps time, for diagnosing validity windows
+// that are off by an hour. Only harmless fields are returned: the raw detail
+// response also carries the lock's keys (lockData, aesKeyStr, adminPwd...),
+// which must never leave the server.
+export async function getLockTimeFacts(
+  accessToken: string,
+  lockId: string
+): Promise<{
+  lockAlias?: string;
+  timezoneRawOffsetMs?: number;
+  hasGateway?: number;
+  electricQuantity?: number;
+  lockClockMs?: number;
+  lockClockError?: string;
+}> {
+  const params = new URLSearchParams({ clientId: CLIENT_ID, accessToken, lockId, date: Date.now().toString() });
+
+  const res = await fetch(`${BASE_URL}/v3/lock/detail?${params}`);
+  if (!res.ok) throw new Error(`Failed to read lock detail: ${res.status}`);
+  const d = await res.json();
+  if (d.errcode && d.errcode !== 0) throw new Error(`TTLock detail error ${d.errcode}: ${d.errmsg || "unknown"}`);
+
+  const facts: Awaited<ReturnType<typeof getLockTimeFacts>> = {
+    lockAlias: typeof d.lockAlias === "string" ? d.lockAlias : undefined,
+    timezoneRawOffsetMs: typeof d.timezoneRawOffset === "number" ? d.timezoneRawOffset : undefined,
+    hasGateway: typeof d.hasGateway === "number" ? d.hasGateway : undefined,
+    electricQuantity: typeof d.electricQuantity === "number" ? d.electricQuantity : undefined,
+  };
+
+  // The lock's own clock, read live through the gateway.
+  try {
+    const q = await fetch(`${BASE_URL}/v3/lock/queryDate?${params}`);
+    const qd = await q.json();
+    if (typeof qd.date === "number") facts.lockClockMs = qd.date;
+    else facts.lockClockError = `TTLock queryDate error ${qd.errcode ?? q.status}: ${qd.errmsg || "no date returned"}`;
+  } catch (err) {
+    facts.lockClockError = err instanceof Error ? err.message : String(err);
+  }
+  return facts;
+}
+
+export type TTLockRecord = {
+  recordId: number;
+  lockId: number;
+  recordType: number;
+  recordTypeFromLock?: number;
+  success: number;
+  username?: string;
+  keyboardPwd?: string;
+  lockDate: number;
+  serverDate?: number;
+};
+
+// Unlock records the TTLock cloud holds for a lock (it keeps 6 months), oldest
+// pages first as TTLock returns them. Read-only.
+export async function listLockRecords(
+  accessToken: string,
+  lockId: string,
+  startDate: number,
+  endDate: number
+): Promise<TTLockRecord[]> {
+  const all: TTLockRecord[] = [];
+  for (let pageNo = 1; pageNo <= 200; pageNo++) {
+    const params = new URLSearchParams({
+      clientId: CLIENT_ID,
+      accessToken,
+      lockId,
+      startDate: String(startDate),
+      endDate: String(endDate),
+      pageNo: String(pageNo),
+      pageSize: "200",
+      date: Date.now().toString(),
+    });
+    const res = await fetch(`${BASE_URL}/v3/lockRecord/list?${params}`);
+    if (!res.ok) throw new Error(`Failed to list lock records: ${res.status}`);
+    const data = await res.json();
+    if (data.errcode && data.errcode !== 0) {
+      throw new Error(`TTLock records error ${data.errcode}: ${data.errmsg || "unknown"}`);
+    }
+    const list: TTLockRecord[] = data.list || [];
+    all.push(...list);
+    if (list.length < 200 || (data.pages && pageNo >= data.pages)) break;
+  }
+  return all;
+}
+
+// Generic read-only TTLock call for diagnostics/exports. Returns the parsed
+// JSON or throws on HTTP/TTLock errors. Callers are responsible for never
+// passing secret fields (lockData, noKeyPwd, aesKeyStr...) onward.
+export async function ttlockRead(
+  accessToken: string,
+  path: string,
+  params: Record<string, string>,
+  method: "GET" | "POST" = "GET"
+): Promise<Record<string, unknown>> {
+  const qs = new URLSearchParams({ clientId: CLIENT_ID, accessToken, ...params, date: Date.now().toString() });
+  const res =
+    method === "GET"
+      ? await fetch(`${BASE_URL}${path}?${qs}`)
+      : await fetch(`${BASE_URL}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: qs.toString(),
+        });
+  if (!res.ok) throw new Error(`TTLock ${path}: HTTP ${res.status}`);
+  const data = await res.json();
+  if (data && typeof data.errcode === "number" && data.errcode !== 0) {
+    throw new Error(`TTLock ${path}: ${data.errcode} ${data.errmsg || ""}`.trim());
+  }
+  return data;
+}
+
+// Every item of a paged TTLock list endpoint (pageSize 200).
+export async function ttlockReadAll(
+  accessToken: string,
+  path: string,
+  params: Record<string, string>,
+  maxPages = 100
+): Promise<Record<string, unknown>[]> {
+  const all: Record<string, unknown>[] = [];
+  for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
+    const d = await ttlockRead(accessToken, path, { ...params, pageNo: String(pageNo), pageSize: "200" });
+    const list = (d.list as Record<string, unknown>[]) || [];
+    all.push(...list);
+    const pages = typeof d.pages === "number" ? d.pages : 0;
+    if (list.length < 200 || (pages && pageNo >= pages)) break;
+  }
+  return all;
+}
+
 // Change the validity period of an existing passcode (requires a gateway)
 export async function changePasscodePeriod(
   accessToken: string,
@@ -268,35 +429,24 @@ export async function deletePasscode(
   }
 }
 
-// Generate a random 4-digit code
-function generateRandomCode(): string {
-  return Math.floor(1000 + Math.random() * 9000).toString();
-}
-
-// Picks a 4-digit code that isn't already active on this lock over an
-// overlapping window. Two different guests holding the identical digits at
-// the same door, at overlapping times, is genuinely ambiguous — whoever's
-// code the lock actually honors, the other one's stops working. The digit
-// space is only 9000 wide, so on a lock accumulating codes over a season
-// this is a real, not theoretical, collision risk.
-async function pickUnusedCode(lockId: string, validFrom: Date, validTo: Date): Promise<string> {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const candidate = generateRandomCode();
-    const clash = await prisma.accessCode.findFirst({
-      where: {
-        lockId,
-        code: candidate,
-        isActive: true,
-        validFrom: { lt: validTo },
-        validTo: { gt: validFrom },
-      },
-      select: { id: true },
-    });
-    if (!clash) return candidate;
+// Picks a 4-digit code that no code on this lock has ever used — expired ones
+// included. Old guests' codes stay on the lock as an audit trail, and a lock
+// that holds an expired entry with the same digits rejects the new guest
+// ("Expired or not yet effective"). See lib/access-code-pick.ts.
+//
+// Checks both StayHQ's records and what is physically on the lock, so codes
+// added by hand in the TTLock app are avoided as well.
+async function pickUnusedCode(lockId: string, ttlockId: string | null, accessToken: string | null): Promise<string> {
+  const rows = await prisma.accessCode.findMany({ where: { lockId }, select: { code: true } });
+  const taken = new Set(rows.map((r) => r.code));
+  if (accessToken && ttlockId) {
+    try {
+      for (const p of await listAllPasscodes(accessToken, ttlockId)) taken.add(String(p.keyboardPwd));
+    } catch (err) {
+      console.error(`[codes] could not read passcodes on lock ${ttlockId}; avoiding StayHQ's own codes only:`, err);
+    }
   }
-  // Astronomically unlikely at 10 attempts against a 9000-value space, but
-  // never silently hand out a code we know collides.
-  throw new Error("Could not find a free access code for this lock — try again.");
+  return chooseFreeCode(taken);
 }
 
 // Main function: generate code + save to DB + email guest.
@@ -323,13 +473,13 @@ export async function generateAccessCode(params: {
   });
   if (!reservation) throw new Error("Reservation not found");
 
-  const code = await pickUnusedCode(params.lockId, params.validFrom, params.validTo);
-  let ttlockKeyId: string | undefined;
-  let lockError: string | null = null;
-
   // Get an access token: either passed in, or from the owner's linked TTLock account
   const accessToken =
     params.accessToken || (await getValidAccessToken(lock.property.ownerId));
+
+  const code = await pickUnusedCode(params.lockId, lock.ttlockId, accessToken);
+  let ttlockKeyId: string | undefined;
+  let lockError: string | null = null;
 
   // If TTLock is connected, push to the physical lock
   if (accessToken && lock.ttlockId) {
@@ -369,50 +519,17 @@ export async function generateAccessCode(params: {
   return { code, lockError };
 }
 
-// Parse time string (HH:mm) and apply to a date in CET timezone
-function applyTimeToDateCET(date: Date, timeStr: string): Date {
-  const [hours, minutes] = timeStr.split(":").map(Number);
-
-  // Create a formatter for CET to get the offset
-  const cetFormatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Europe/Berlin', // CET/CEST timezone
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-
-  // Get the CET date parts for our input date
-  const cetParts = cetFormatter.formatToParts(date);
-  const cetYear = parseInt(cetParts.find(p => p.type === 'year')!.value);
-  const cetMonth = parseInt(cetParts.find(p => p.type === 'month')!.value) - 1; // 0-indexed
-  const cetDay = parseInt(cetParts.find(p => p.type === 'day')!.value);
-
-  // Create a new date in UTC that represents the desired CET time
-  // First, create a UTC date for the CET date at 00:00
-  const utcMidnight = new Date(Date.UTC(cetYear, cetMonth, cetDay, 0, 0, 0, 0));
-
-  // Get the offset between UTC and CET for this date (handles DST)
-  const cetMidnightParts = cetFormatter.formatToParts(utcMidnight);
-  const cetMidnightHour = parseInt(cetMidnightParts.find(p => p.type === 'hour')!.value);
-  const offset = cetMidnightHour; // Hours offset from UTC
-
-  // Create the target UTC time by subtracting the offset
-  const result = new Date(Date.UTC(cetYear, cetMonth, cetDay, hours - offset, minutes, 0, 0));
-
-  return result;
-}
-
 // Generate access codes for every active lock on a property (used on new reservations)
 export async function autoGenerateCodesForReservation(
   reservationId: string,
   propertyId: string
 ): Promise<{ codes: string[]; errors: string[] }> {
-  const reservation = await prisma.reservation.findUnique({ where: { id: reservationId } });
+  const reservation = await prisma.reservation.findUnique({
+    where: { id: reservationId },
+    include: { property: { select: { timezone: true } } },
+  });
   if (!reservation) return { codes: [], errors: ["Reservation not found"] };
+  const timeZone = lockTimeZone(reservation.property.timezone);
 
   const locks = await prisma.smartLock.findMany({
     where: { propertyId, isActive: true },
@@ -423,8 +540,14 @@ export async function autoGenerateCodesForReservation(
   const errors: string[] = [];
   for (const lock of locks) {
     try {
-      const validFrom = applyTimeToDateCET(reservation.checkIn, lock.checkInTime);
-      const validTo = applyTimeToDateCET(reservation.checkOut, lock.checkOutTime);
+      const { validFrom, validTo, widened } = codeWindowForStay({
+        checkIn: reservation.checkIn,
+        checkOut: reservation.checkOut,
+        checkInTime: lock.checkInTime,
+        checkOutTime: lock.checkOutTime,
+        timeZone,
+      });
+      if (widened) console.log(`[codes] reservation ${reservationId}: code crosses a clock change, window widened by 1h each side`);
       const { code, lockError } = await generateAccessCode({
         lockId: lock.id,
         reservationId,
@@ -615,13 +738,17 @@ export async function updateAccessCodeValidity(
   return { ok: lockError === null, lockError };
 }
 
-// Update the validity period of all active access codes for a reservation,
-// both on the physical locks and in the database.
+// The booking's dates changed: move every active code to the new stay, on
+// the physical locks and in the database. checkIn/checkOut are stay DATES —
+// each code gets its own lock's check-in / check-out time on those days, the
+// same window a new booking gets. (Passing bare dates through used to leave
+// codes on a midnight-to-midnight window that died around 01:00 on the night
+// before checkout.)
 export async function updateAccessCodePeriodsForReservation(
   reservationId: string,
   ownerId: string,
-  validFrom: Date,
-  validTo: Date
+  checkIn: Date,
+  checkOut: Date
 ): Promise<string[]> {
   const codes = await prisma.accessCode.findMany({
     where: { reservationId, isActive: true },
@@ -631,13 +758,23 @@ export async function updateAccessCodePeriodsForReservation(
 
   const reservation = await prisma.reservation.findUnique({
     where: { id: reservationId },
-    include: { guest: true },
+    include: { guest: true, property: { select: { timezone: true } } },
   });
+  const timeZone = lockTimeZone(reservation?.property.timezone);
 
   const accessToken = await getValidAccessToken(ownerId);
   const lockErrors: string[] = [];
 
   for (const code of codes) {
+    // Recomputed now: the code is re-sent to the lock at this moment, so the
+    // clock-change rule judges against today's offset.
+    const { validFrom, validTo } = codeWindowForStay({
+      checkIn,
+      checkOut,
+      checkInTime: code.lock.checkInTime,
+      checkOutTime: code.lock.checkOutTime,
+      timeZone,
+    });
     const lockError = await applyCodePeriodOnLock(
       code,
       accessToken,

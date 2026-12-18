@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { renderTemplate, valuesFromReservation, SAMPLE_VALUES, type TemplateReservation } from "@/lib/templates";
+import { addCityTaxMergeValues } from "@/lib/city-tax-link";
+import { resolveAppOrigin } from "@/lib/app-url";
 
 // POST /api/templates/preview { body, reservationId? }
 // Renders the template body with a real reservation's data (or sample data if
@@ -28,5 +30,6 @@ export async function POST(req: NextRequest) {
   if (!reservation) return NextResponse.json({ error: "Reservation not found" }, { status: 404 });
 
   const values = valuesFromReservation(reservation as unknown as TemplateReservation, session.user.name);
+  await addCityTaxMergeValues(body, values, reservation.id, resolveAppOrigin(req));
   return NextResponse.json({ rendered: renderTemplate(body, values), usingSample: false });
 }

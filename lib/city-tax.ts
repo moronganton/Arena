@@ -82,11 +82,26 @@ function computeCityTaxAmount(
 // assumption this code can't verify.
 export function quoteCityTax(
   property: { cityTaxPerNight: number | null; currency: string; cityTaxLogic?: string | null },
-  reservation: { checkIn: Date; checkOut: Date; adults: number; totalAmount?: number | null }
+  reservation: { checkIn: Date; checkOut: Date; adults: number; totalAmount?: number | null; cityTaxAmount?: number | null }
 ): CityTaxQuote | null {
   if (!property.cityTaxPerNight) return null;
   const nights = nightsBetween(reservation.checkIn, reservation.checkOut);
   const guests = reservation.adults;
+  // The channel's own figure wins (Booking.com's "mestská daň" via Smoobu):
+  // it is exactly what the guest was shown, for the guests and rate the
+  // channel used. The property rate below is the fallback for bookings that
+  // don't carry one (direct bookings, other channels).
+  if (reservation.cityTaxAmount != null && reservation.cityTaxAmount > 0) {
+    const amountCents = Math.round(reservation.cityTaxAmount * 100);
+    return {
+      nights,
+      guests,
+      perNightCents: Math.round(amountCents / nights),
+      amountCents,
+      currency: property.currency,
+      description: `as calculated by the booking channel for ${nights} night(s), ${guests} guest(s)`,
+    };
+  }
   const { amount, description } = computeCityTaxAmount(
     property.cityTaxLogic || "per_person_per_night",
     property.cityTaxPerNight,
@@ -114,7 +129,11 @@ const SESSION_REUSE_WINDOW_MS = 23 * 60 * 60 * 1000;
 export async function createOrReuseCityTaxCharge(
   reservationId: string,
   amountCentsOverride: number | undefined,
-  appUrl: string
+  appUrl: string,
+  // Where Stripe sends the payer afterwards. Defaults to the host's
+  // reservation page; the guest-facing /pay link passes its own public page,
+  // since a guest landing on the host24 login screen looks broken.
+  returnUrls?: { success: string; cancel: string }
 ): Promise<{ url: string; charge: { id: string; amountCents: number; currency: string; status: string } }> {
   const reservation = await prisma.reservation.findUniqueOrThrow({
     where: { id: reservationId },
@@ -125,9 +144,14 @@ export async function createOrReuseCityTaxCharge(
     where: { reservationId, status: "PENDING", createdAt: { gt: new Date(Date.now() - SESSION_REUSE_WINDOW_MS) } },
     orderBy: { createdAt: "desc" },
   });
+  const successUrl = returnUrls?.success ?? `${appUrl}/reservations/${reservationId}?cityTax=paid`;
+  const cancelUrl = returnUrls?.cancel ?? `${appUrl}/reservations/${reservationId}?cityTax=cancelled`;
+
   if (pending?.stripeSessionId) {
     const session = await stripe().checkout.sessions.retrieve(pending.stripeSessionId);
-    if (session.status === "open" && session.url) {
+    // Reused only when it returns the payer to the same place - a session the
+    // host created must not send a guest to the host's login page.
+    if (session.status === "open" && session.url && session.success_url === successUrl) {
       return { url: session.url, charge: { id: pending.id, amountCents: pending.amountCents, currency: pending.currency, status: pending.status } };
     }
   }
@@ -138,9 +162,6 @@ export async function createOrReuseCityTaxCharge(
   }
   const amountCents = amountCentsOverride ?? quote!.amountCents;
   if (amountCents <= 0) throw new Error("Amount must be greater than zero");
-
-  const successUrl = `${appUrl}/reservations/${reservationId}?cityTax=paid`;
-  const cancelUrl = `${appUrl}/reservations/${reservationId}?cityTax=cancelled`;
 
   const session = await stripe().checkout.sessions.create({
     mode: "payment",
@@ -181,9 +202,19 @@ export async function createOrReuseCityTaxCharge(
   return { url: session.url, charge: { id: charge.id, amountCents: charge.amountCents, currency: charge.currency, status: charge.status } };
 }
 
+// Closes an open Checkout page so it can no longer take a payment.
+export async function expireCheckoutSession(sessionId: string): Promise<void> {
+  const session = await stripe().checkout.sessions.retrieve(sessionId);
+  if (session.status === "open") await stripe().checkout.sessions.expire(sessionId);
+}
+
 export async function markCityTaxPaid(stripeSessionId: string, paymentIntentId: string | null): Promise<void> {
+  // CANCELED too: a guest can finish paying on a page that was closed a
+  // moment earlier (e.g. the host just marked the stay paid by transfer).
+  // The money was taken, so it must show as PAID - two PAID rows then tell
+  // the host to refund one.
   await prisma.cityTaxCharge.updateMany({
-    where: { stripeSessionId, status: "PENDING" },
+    where: { stripeSessionId, status: { in: ["PENDING", "CANCELED"] } },
     data: { status: "PAID", paidAt: new Date(), stripePaymentIntentId: paymentIntentId },
   });
 }
