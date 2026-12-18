@@ -28,6 +28,9 @@ export const MERGE_FIELDS: MergeField[] = [
   { token: "[Channel]", key: "channel", label: "Booking channel", description: "Where the booking came from (Booking.com, Airbnb, Direct…).", example: "Booking.com" },
   { token: "[Host Name]", key: "hostName", label: "Your (host) name", description: "Your name, to sign off the message.", example: "Anton" },
   { token: "[Total]", key: "total", label: "Total amount", description: "The booking total with its currency.", example: "€649" },
+  { token: "[City Tax Payment Link]", key: "cityTaxPaymentLink", label: "City tax payment link", description: "A permanent link where the guest pays the city tax by card. It never expires; once paid it just shows a thank-you. Blank if the property has no city tax rate or online payment isn't set up.", example: "https://app.host24.ai/pay/city-tax/cmabc123.x7Kq9" },
+  { token: "[City Tax Amount]", key: "cityTaxAmount", label: "City tax amount", description: "The guest's city tax with how it's worked out, e.g. \"€21.00 (3 night(s) × 2 guest(s) × 3.5/guest/night)\". Blank if the property has no city tax rate.", example: "€21.00 (3 night(s) × 2 guest(s) × 3.5/guest/night)" },
+  { token: "[City Tax Reminder]", key: "cityTaxReminder", label: "City tax reminder (only if unpaid)", description: "A one-line reminder with the amount and payment link - only while the city tax is unpaid. Once the guest has paid, it's blank, so the message says nothing about city tax.", example: "💳 If you haven't paid the city tax yet (€21.00 …), you can pay it securely by card here: https://app.host24.ai/pay/city-tax/…" },
   { token: "[City Tax Card Link]", key: "cityTaxCardLink", label: "City tax card-save link", description: "A link for the guest to save their card - the exact city tax amount is then charged automatically once saved. Only resolves to a real link when auto-charge is turned on for this property (Settings → City tax) and a rate is set; otherwise it's blank.", example: "https://stayhq.app/reservations/abc123?cardSaved=1" },
 ];
 
@@ -121,5 +124,10 @@ export function valuesFromReservation(res: TemplateReservation, hostName?: strin
     // and generating a real link is an async Stripe call, so it can't
     // happen here. Left blank by default, matching "auto-charge is off."
     "[City Tax Card Link]": "",
+    // Also filled in by the caller (addCityTaxMergeValues in
+    // lib/city-tax-link.ts) - they need a database read.
+    "[City Tax Payment Link]": "",
+    "[City Tax Amount]": "",
+    "[City Tax Reminder]": "",
   };
 }
