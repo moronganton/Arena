@@ -11,6 +11,7 @@ interface CityTaxCharge {
   status: string;
   paidAt: string | null;
   createdAt: string;
+  stripeSessionId: string | null;
 }
 
 interface GuestCard {
@@ -44,10 +45,10 @@ export default function PaymentsCard({
   channexEligible: boolean;
   currency: string;
 }) {
-  const [cityTax, setCityTax] = useState<{ configured: boolean; quote: { amountCents: number; nights: number; guests: number; currency: string; description: string } | null; charges: CityTaxCharge[]; card: GuestCard | null } | null>(null);
+  const [cityTax, setCityTax] = useState<{ configured: boolean; quote: { amountCents: number; nights: number; guests: number; currency: string; description: string } | null; charges: CityTaxCharge[]; card: GuestCard | null; paymentUrl: string | null } | null>(null);
   const [cityTaxBusy, setCityTaxBusy] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
-  const [lastLink, setLastLink] = useState<string | null>(null);
+  const [confirmMarkPaid, setConfirmMarkPaid] = useState(false);
   const [cityTaxError, setCityTaxError] = useState<string | null>(null);
 
   const [cardBusy, setCardBusy] = useState(false);
@@ -85,32 +86,40 @@ export default function PaymentsCard({
     loadChannexTx();
   }, [loadCityTax, loadChannexTx]);
 
-  async function sendCityTaxLink() {
+  // The permanent guest link ([City Tax Payment Link]): never expires, so it
+  // can go into any message. Copying it creates nothing - the guest's first
+  // click does.
+  function copyLink() {
+    if (!cityTax?.paymentUrl) return;
+    navigator.clipboard.writeText(cityTax.paymentUrl).then(() => {
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    }).catch(() => setCityTaxError("Couldn't copy - select the link and copy it by hand: " + cityTax.paymentUrl));
+  }
+
+  // Paid outside Stripe (cash, bank transfer to the host's IBAN).
+  async function markCityTaxPaid() {
+    if (!confirmMarkPaid) {
+      setConfirmMarkPaid(true);
+      return;
+    }
+    setConfirmMarkPaid(false);
     setCityTaxBusy(true);
     setCityTaxError(null);
     try {
       const res = await fetch("/api/city-tax", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reservationId }),
+        body: JSON.stringify({ reservationId, action: "markPaid" }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "Failed to create payment link");
-      setLastLink(data.url);
+      if (!res.ok) throw new Error(data?.error || "Could not mark as paid");
       loadCityTax();
     } catch (err) {
-      setCityTaxError(err instanceof Error ? err.message : "Failed to create payment link");
+      setCityTaxError(err instanceof Error ? err.message : "Could not mark as paid");
     } finally {
       setCityTaxBusy(false);
     }
-  }
-
-  function copyLink() {
-    if (!lastLink) return;
-    navigator.clipboard.writeText(lastLink).then(() => {
-      setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2000);
-    });
   }
 
   // Save-a-card-now, charge-it-later - independent of Channex, works for
@@ -190,8 +199,9 @@ export default function PaymentsCard({
     }
   }
 
-  const latestCharge = cityTax?.charges[0];
-  const cityTaxPaid = latestCharge?.status === "PAID";
+  const paidCharge = cityTax?.charges.find((c) => c.status === "PAID");
+  const cityTaxPaid = !!paidCharge;
+  const pendingCharge = cityTax?.charges.find((c) => c.status === "PENDING");
 
   return (
     <div className="bg-white rounded-2xl border border-slate-100 p-5">
@@ -217,37 +227,44 @@ export default function PaymentsCard({
                 Suggested: {money(cityTax.quote.amountCents, cityTax.quote.currency)} ({cityTax.quote.description})
               </p>
             )}
-            {latestCharge && (
-              <div
-                className={`mb-2 text-xs px-2.5 py-1.5 rounded-lg border ${
-                  cityTaxPaid ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-amber-50 border-amber-200 text-amber-700"
-                }`}
-              >
-                {cityTaxPaid
-                  ? `Paid ${money(latestCharge.amountCents, latestCharge.currency)}${latestCharge.paidAt ? ` on ${new Date(latestCharge.paidAt).toLocaleDateString()}` : ""}`
-                  : `Link sent, not paid yet - ${money(latestCharge.amountCents, latestCharge.currency)}`}
-              </div>
-            )}
+            <div
+              className={`mb-2 text-xs px-2.5 py-1.5 rounded-lg border ${
+                cityTaxPaid ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-amber-50 border-amber-200 text-amber-700"
+              }`}
+            >
+              {paidCharge
+                ? `Paid ${money(paidCharge.amountCents, paidCharge.currency)}${paidCharge.paidAt ? ` on ${new Date(paidCharge.paidAt).toLocaleDateString()}` : ""} - ${paidCharge.stripeSessionId ? "by card" : "marked paid by hand"}`
+                : pendingCharge
+                  ? "Not paid yet - the guest opened the payment page but hasn't paid"
+                  : "Not paid yet"}
+            </div>
             {!cityTaxPaid && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={sendCityTaxLink}
-                  disabled={cityTaxBusy}
-                  className="flex items-center gap-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg transition"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${cityTaxBusy ? "animate-spin" : ""}`} />
-                  {latestCharge ? "Resend link" : "Send payment link"}
-                </button>
-                {lastLink && (
+              <div className="flex flex-wrap items-center gap-2">
+                {cityTax.paymentUrl && (
                   <button
                     onClick={copyLink}
-                    className="flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-indigo-600 border border-slate-200 hover:border-indigo-200 px-3 py-1.5 rounded-lg transition"
+                    className="flex items-center gap-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg transition"
                   >
-                    {linkCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    {linkCopied ? "Copied" : "Copy link"}
+                    {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {linkCopied ? "Copied" : "Copy guest payment link"}
                   </button>
                 )}
+                <button
+                  onClick={markCityTaxPaid}
+                  disabled={cityTaxBusy}
+                  className={`flex items-center gap-1.5 text-xs font-medium border px-3 py-1.5 rounded-lg transition disabled:opacity-50 ${
+                    confirmMarkPaid
+                      ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                      : "text-slate-600 hover:text-indigo-600 border-slate-200 hover:border-indigo-200"
+                  }`}
+                >
+                  {cityTaxBusy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  {confirmMarkPaid ? "Confirm: paid by cash / transfer" : "Mark paid (cash / transfer)"}
+                </button>
               </div>
+            )}
+            {!cityTaxPaid && !cityTax.paymentUrl && (
+              <p className="mt-1.5 text-xs text-slate-400">Online payment isn&apos;t set up (Stripe key missing in Railway).</p>
             )}
             {cityTaxError && <p className="mt-1.5 text-xs text-red-600">{cityTaxError}</p>}
           </>

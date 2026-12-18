@@ -3,10 +3,12 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createOrReuseCityTaxCharge, quoteCityTax, stripeConfigured, getGuestCardOnFile } from "@/lib/city-tax";
 import { resolveAppOrigin } from "@/lib/app-url";
+import { cityTaxPaymentUrl, markCityTaxPaidManually } from "@/lib/city-tax-link";
 
 //   GET  /api/city-tax?reservationId=...   -> quote + charge history for one stay
 //   GET  /api/city-tax                     -> account-wide "who paid" report
 //   POST /api/city-tax  { reservationId, amountCents? }  -> creates/reuses a payment link
+//   POST /api/city-tax  { reservationId, action: "markPaid", amountCents? } -> paid outside Stripe (cash/transfer)
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -24,6 +26,9 @@ export async function GET(req: NextRequest) {
       quote: quoteCityTax(reservation.property, reservation),
       charges: reservation.cityTaxCharges,
       card: await getGuestCardOnFile(reservationId),
+      // The permanent guest link ([City Tax Payment Link]) - what to paste
+      // into a message by hand.
+      paymentUrl: stripeConfigured() ? cityTaxPaymentUrl(reservationId, resolveAppOrigin(req)) : null,
     });
   }
 
@@ -35,19 +40,43 @@ export async function GET(req: NextRequest) {
     orderBy: { createdAt: "desc" },
     take: 200,
   });
-  return NextResponse.json({ charges });
+
+  // Stays that have started, owe city tax and have no PAID charge - whether
+  // or not a link was ever created. This is the follow-up list.
+  const since = new Date(Date.now() - 180 * 86400000);
+  const owing = await prisma.reservation.findMany({
+    where: {
+      property: { ownerId: session.user.id, cityTaxPerNight: { not: null } },
+      status: { not: "CANCELLED" },
+      checkIn: { lte: new Date(), gte: since },
+      cityTaxCharges: { none: { status: "PAID" } },
+    },
+    include: { guest: { select: { name: true } }, property: true },
+    orderBy: { checkIn: "desc" },
+    take: 200,
+  });
+  const unpaid = owing
+    .map((r) => ({ r, quote: quoteCityTax(r.property, r) }))
+    .filter((x) => x.quote && x.quote.amountCents > 0)
+    .map(({ r, quote }) => ({
+      reservationId: r.id,
+      guest: r.guest.name,
+      property: r.property.name,
+      checkIn: r.checkIn,
+      checkOut: r.checkOut,
+      amountCents: quote!.amountCents,
+      currency: quote!.currency,
+      description: quote!.description,
+    }));
+  return NextResponse.json({ charges, unpaid });
 }
 
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (!stripeConfigured()) {
-    return NextResponse.json({ error: "STRIPE_SECRET_KEY is not set in Railway yet" }, { status: 400 });
-  }
-
   const body = await req.json().catch(() => ({}));
-  const { reservationId, amountCents } = body as { reservationId?: string; amountCents?: number };
+  const { reservationId, amountCents, action } = body as { reservationId?: string; amountCents?: number; action?: string };
   if (!reservationId) return NextResponse.json({ error: "reservationId is required" }, { status: 400 });
 
   const reservation = await prisma.reservation.findFirst({
@@ -55,6 +84,18 @@ export async function POST(req: NextRequest) {
     select: { id: true },
   });
   if (!reservation) return NextResponse.json({ error: "Reservation not found" }, { status: 404 });
+
+  if (action === "markPaid") {
+    try {
+      return NextResponse.json({ charge: await markCityTaxPaidManually(reservationId, amountCents) });
+    } catch (err) {
+      return NextResponse.json({ error: err instanceof Error ? err.message : "Could not mark as paid" }, { status: 400 });
+    }
+  }
+
+  if (!stripeConfigured()) {
+    return NextResponse.json({ error: "STRIPE_SECRET_KEY is not set in Railway yet" }, { status: 400 });
+  }
 
   try {
     const result = await createOrReuseCityTaxCharge(reservationId, amountCents, resolveAppOrigin(req));
