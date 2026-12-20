@@ -219,12 +219,12 @@ export default function PaymentsCard({
         {!cityTax ? (
           <p className="text-xs text-slate-400">Loading&hellip;</p>
         ) : !cityTax.configured ? (
-          <p className="text-xs text-slate-400">No city tax rate set for this property.</p>
+          <p className="text-xs text-slate-400">No city tax on this booking - the channel sent none and the property has no fallback rate.</p>
         ) : (
           <>
             {cityTax.quote && (
               <p className="text-xs text-slate-500 mb-2">
-                Suggested: {money(cityTax.quote.amountCents, cityTax.quote.currency)} ({cityTax.quote.description})
+                Due: {money(cityTax.quote.amountCents, cityTax.quote.currency)} ({cityTax.quote.description})
               </p>
             )}
             <div
