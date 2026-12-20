@@ -16,6 +16,10 @@ test("without it, the property rate is the fallback (5 x 2 x 3.50 = 35)", () => 
   assert.equal(quoteCityTax(property, stay)?.amountCents, 3500);
 });
 
-test("no property rate means city tax is off for that property", () => {
-  assert.equal(quoteCityTax({ ...property, cityTaxPerNight: null }, { ...stay, cityTaxAmount: 30 }), null);
+test("Booking.com's amount needs no property rate", () => {
+  assert.equal(quoteCityTax({ ...property, cityTaxPerNight: null }, { ...stay, cityTaxAmount: 30 })?.amountCents, 3000);
+});
+
+test("no channel amount and no property rate: no city tax", () => {
+  assert.equal(quoteCityTax({ ...property, cityTaxPerNight: null }, { ...stay, cityTaxAmount: null }), null);
 });

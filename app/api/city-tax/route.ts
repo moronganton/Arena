@@ -22,7 +22,9 @@ export async function GET(req: NextRequest) {
     });
     if (!reservation) return NextResponse.json({ error: "Reservation not found" }, { status: 404 });
     return NextResponse.json({
-      configured: !!reservation.property.cityTaxPerNight,
+      // Due when the booking carries the channel's city tax, or the property
+      // has a fallback rate.
+      configured: !!quoteCityTax(reservation.property, reservation),
       quote: quoteCityTax(reservation.property, reservation),
       charges: reservation.cityTaxCharges,
       card: await getGuestCardOnFile(reservationId),
@@ -46,7 +48,8 @@ export async function GET(req: NextRequest) {
   const since = new Date(Date.now() - 180 * 86400000);
   const owing = await prisma.reservation.findMany({
     where: {
-      property: { ownerId: session.user.id, cityTaxPerNight: { not: null } },
+      property: { ownerId: session.user.id },
+      OR: [{ cityTaxAmount: { gt: 0 } }, { property: { cityTaxPerNight: { not: null } } }],
       status: { not: "CANCELLED" },
       checkIn: { lte: new Date(), gte: since },
       cityTaxCharges: { none: { status: "PAID" } },
