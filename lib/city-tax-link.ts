@@ -127,3 +127,15 @@ export async function markCityTaxPaidManually(reservationId: string, amountCents
     },
   });
 }
+
+// Reverses a PAID city tax record (a test payment, or "Mark paid" tapped by
+// mistake). The rows are kept for history as CANCELED, so the stay is owed
+// again: the guest link, the reminder field and the unpaid list all come
+// back. Money taken by card is NOT refunded here - that is done in Stripe.
+export async function undoCityTaxPaid(reservationId: string): Promise<{ undone: number; hadCardPayment: boolean }> {
+  const paid = await prisma.cityTaxCharge.findMany({ where: { reservationId, status: "PAID" } });
+  if (paid.length === 0) throw new Error("This stay has no city tax payment to undo.");
+  await prisma.cityTaxCharge.updateMany({ where: { reservationId, status: "PAID" }, data: { status: "CANCELED" } });
+  console.log(`[city-tax] reservation ${reservationId}: ${paid.length} PAID record(s) undone by the host`);
+  return { undone: paid.length, hadCardPayment: paid.some((c) => !!c.stripePaymentIntentId || !!c.stripeSessionId) };
+}
