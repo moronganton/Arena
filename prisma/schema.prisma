@@ -16,6 +16,9 @@ model User {
   image         String?
   password      String?
   role          String    @default("OWNER")
+  // City tax follow-up counts stays from this date (the day payment links
+  // started going to guests); earlier stays are left out. Null = last 6 months.
+  cityTaxTrackFrom DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
