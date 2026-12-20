@@ -49,13 +49,17 @@ export async function GET(req: NextRequest) {
   while (page <= Math.min(pages, 50)) {
     const data = await smoobuFetch(
       account.apiKey,
-      `/reservations?arrivalFrom=${from}&arrivalTo=${today}&page=${page}&pageSize=100&excludeBlocked=true`
+      // from/to are the range parameters host24's sync already relies on
+      // (arrivalFrom/arrivalTo were ignored - Smoobu then returned only stays
+      // overlapping today). Arrivals are filtered to the window below.
+      `/reservations?from=${from}&to=${today}&page=${page}&pageSize=100&excludeBlocked=true`
     );
     pages = data.page_count || 1;
     for (const b of (data.bookings || []) as B[]) {
       if (b["is-blocked-booking"]) continue;
       if ((b.type || "").toLowerCase().includes("cancel")) continue;
       if (!nameByApartment.has(String(b.apartment?.id))) continue;
+      if (b.arrival < from || b.arrival > today) continue;
       stays.push(b);
     }
     page++;
