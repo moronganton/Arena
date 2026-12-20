@@ -4,12 +4,15 @@ import { prisma } from "@/lib/prisma";
 import { createOrReuseCityTaxCharge, quoteCityTax, stripeConfigured, getGuestCardOnFile } from "@/lib/city-tax";
 import { resolveAppOrigin } from "@/lib/app-url";
 import { cityTaxPaymentUrl, markCityTaxPaidManually, undoCityTaxPaid } from "@/lib/city-tax-link";
+import { buildCityTaxOverview, sendCityTaxReminder, setCityTaxTrackFrom } from "@/lib/city-tax-overview";
 
 //   GET  /api/city-tax?reservationId=...   -> quote + charge history for one stay
 //   GET  /api/city-tax                     -> account-wide "who paid" report
 //   POST /api/city-tax  { reservationId, amountCents? }  -> creates/reuses a payment link
 //   POST /api/city-tax  { reservationId, action: "markPaid", amountCents? } -> paid outside Stripe (cash/transfer)
 //   POST /api/city-tax  { reservationId, action: "undoPaid" } -> owed again (test payment / mistaken mark)
+//   POST /api/city-tax  { reservationId, action: "sendReminder" } -> message the guest the amount + link
+//   POST /api/city-tax  { action: "setTrackFrom", date: "YYYY-MM-DD" | null } -> count stays from this date
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -44,35 +47,9 @@ export async function GET(req: NextRequest) {
     take: 200,
   });
 
-  // Stays that have started, owe city tax and have no PAID charge - whether
-  // or not a link was ever created. This is the follow-up list.
-  const since = new Date(Date.now() - 180 * 86400000);
-  const owing = await prisma.reservation.findMany({
-    where: {
-      property: { ownerId: session.user.id },
-      OR: [{ cityTaxAmount: { gt: 0 } }, { property: { cityTaxPerNight: { not: null } } }],
-      status: { not: "CANCELLED" },
-      checkIn: { lte: new Date(), gte: since },
-      cityTaxCharges: { none: { status: "PAID" } },
-    },
-    include: { guest: { select: { name: true } }, property: true },
-    orderBy: { checkIn: "desc" },
-    take: 200,
-  });
-  const unpaid = owing
-    .map((r) => ({ r, quote: quoteCityTax(r.property, r) }))
-    .filter((x) => x.quote && x.quote.amountCents > 0)
-    .map(({ r, quote }) => ({
-      reservationId: r.id,
-      guest: r.guest.name,
-      property: r.property.name,
-      checkIn: r.checkIn,
-      checkOut: r.checkOut,
-      amountCents: quote!.amountCents,
-      currency: quote!.currency,
-      description: quote!.description,
-    }));
-  return NextResponse.json({ charges, unpaid });
+  // Follow-up view: who owes, how urgently, and whether they were reminded.
+  const overview = await buildCityTaxOverview(session.user.id, resolveAppOrigin(req));
+  return NextResponse.json({ charges, overview });
 }
 
 export async function POST(req: NextRequest) {
@@ -80,7 +57,17 @@ export async function POST(req: NextRequest) {
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await req.json().catch(() => ({}));
-  const { reservationId, amountCents, action } = body as { reservationId?: string; amountCents?: number; action?: string };
+  const { reservationId, amountCents, action, date } = body as { reservationId?: string; amountCents?: number; action?: string; date?: string | null };
+
+  if (action === "setTrackFrom") {
+    try {
+      await setCityTaxTrackFrom(session.user.id, date || null);
+      return NextResponse.json({ ok: true });
+    } catch (err) {
+      return NextResponse.json({ error: err instanceof Error ? err.message : "Could not save the date" }, { status: 400 });
+    }
+  }
+
   if (!reservationId) return NextResponse.json({ error: "reservationId is required" }, { status: 400 });
 
   const reservation = await prisma.reservation.findFirst({
@@ -88,6 +75,14 @@ export async function POST(req: NextRequest) {
     select: { id: true },
   });
   if (!reservation) return NextResponse.json({ error: "Reservation not found" }, { status: 404 });
+
+  if (action === "sendReminder") {
+    try {
+      return NextResponse.json(await sendCityTaxReminder(reservationId, resolveAppOrigin(req)));
+    } catch (err) {
+      return NextResponse.json({ error: err instanceof Error ? err.message : "Could not send the reminder" }, { status: 400 });
+    }
+  }
 
   if (action === "undoPaid") {
     try {
