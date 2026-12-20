@@ -49,6 +49,8 @@ export default function PaymentsCard({
   const [cityTaxBusy, setCityTaxBusy] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [confirmMarkPaid, setConfirmMarkPaid] = useState(false);
+  const [confirmUndo, setConfirmUndo] = useState(false);
+  const [undoNote, setUndoNote] = useState<string | null>(null);
   const [cityTaxError, setCityTaxError] = useState<string | null>(null);
 
   const [cardBusy, setCardBusy] = useState(false);
@@ -95,6 +97,36 @@ export default function PaymentsCard({
       setLinkCopied(true);
       setTimeout(() => setLinkCopied(false), 2000);
     }).catch(() => setCityTaxError("Couldn't copy - select the link and copy it by hand: " + cityTax.paymentUrl));
+  }
+
+  // Reverse a payment record (test payment, or "Mark paid" by mistake).
+  async function undoCityTaxPaid() {
+    if (!confirmUndo) {
+      setConfirmUndo(true);
+      return;
+    }
+    setConfirmUndo(false);
+    setCityTaxBusy(true);
+    setCityTaxError(null);
+    try {
+      const res = await fetch("/api/city-tax", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId, action: "undoPaid" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Could not undo");
+      setUndoNote(
+        data.hadCardPayment
+          ? "Undone - the stay is owed again. If real money was taken by card, refund it in Stripe."
+          : "Undone - the stay is owed again."
+      );
+      loadCityTax();
+    } catch (err) {
+      setCityTaxError(err instanceof Error ? err.message : "Could not undo");
+    } finally {
+      setCityTaxBusy(false);
+    }
   }
 
   // Paid outside Stripe (cash, bank transfer to the host's IBAN).
@@ -238,6 +270,18 @@ export default function PaymentsCard({
                   ? "Not paid yet - the guest opened the payment page but hasn't paid"
                   : "Not paid yet"}
             </div>
+            {cityTaxPaid && (
+              <button
+                onClick={undoCityTaxPaid}
+                disabled={cityTaxBusy}
+                className={`mb-2 text-xs font-medium px-2.5 py-1 rounded-lg border transition disabled:opacity-50 ${
+                  confirmUndo ? "bg-rose-600 border-rose-600 text-white" : "border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200"
+                }`}
+              >
+                {confirmUndo ? "Confirm: mark as not paid" : "Undo paid"}
+              </button>
+            )}
+            {undoNote && <p className="mb-2 text-xs text-slate-500">{undoNote}</p>}
             {!cityTaxPaid && (
               <div className="flex flex-wrap items-center gap-2">
                 {cityTax.paymentUrl && (
