@@ -41,7 +41,9 @@ export async function runCityTaxAutoCharge(): Promise<CityTaxAutoChargeResult> {
   const candidates = await prisma.reservation.findMany({
     where: {
       status: { not: "CANCELLED" },
-      property: { cityTaxAutoChargeEnabled: true, cityTaxPerNight: { not: null } },
+      // Not for properties paying into an owner's own Stripe account: saved
+      // cards live on the platform account.
+      property: { cityTaxAutoChargeEnabled: true, cityTaxPerNight: { not: null }, stripeAccountId: null },
       guestCardOnFile: { status: "SAVED" },
       cityTaxCharges: { none: { status: { in: ["PAID", FAILED_STATUS, SKIPPED_STATUS] } } },
     },

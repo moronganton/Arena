@@ -265,6 +265,13 @@ model Property {
   // runs - every existing manual "Send card link" / "Charge" button keeps
   // working exactly as before regardless of this flag.
   cityTaxAutoChargeEnabled Boolean @default(false)
+  // Stripe Connect: the owner's own Stripe account that receives this
+  // property's city tax (their own bank account). Null = payments go to the
+  // platform's Stripe account as before. Type is "standard" or "express";
+  // payments are only routed there once Stripe reports charges_enabled.
+  stripeAccountId        String?
+  stripeAccountType      String?
+  stripeChargesEnabled   Boolean @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -718,6 +725,9 @@ model CityTaxCharge {
   status        String   @default("PENDING") // PENDING, PAID, CANCELED
   stripeSessionId        String?  @unique
   stripePaymentIntentId  String?
+  // The connected (owner) account the Checkout page was created on; null =
+  // the platform account. Needed to retrieve/expire/refund it later.
+  stripeAccountId        String?
   paidAt        DateTime?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

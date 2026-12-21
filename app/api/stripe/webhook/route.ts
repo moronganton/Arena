@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyStripeWebhookSignature, markCityTaxPaid, markCardSaved } from "@/lib/city-tax";
+import { refreshPayoutAccount } from "@/lib/stripe-connect";
 import type Stripe from "stripe";
 
 // Stripe's own recommended pattern (unlike the Channex webhook elsewhere in
@@ -12,7 +13,11 @@ import type Stripe from "stripe";
 //
 //   POST /api/stripe/webhook
 // Configure in the Stripe dashboard: Developers -> Webhooks -> this URL,
-// event: checkout.session.completed.
+// event: checkout.session.completed. With Stripe Connect, add a second
+// endpoint to the same URL for "Events on connected accounts" with events
+// checkout.session.completed and account.updated, and put its signing secret
+// in STRIPE_CONNECT_WEBHOOK_SECRET. Session ids are globally unique, so a
+// payment on an owner's account is matched the same way as one on ours.
 export async function POST(req: NextRequest) {
   const signature = req.headers.get("stripe-signature");
   if (!signature) return NextResponse.json({ error: "Missing stripe-signature header" }, { status: 400 });
@@ -28,7 +33,11 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    if (event.type === "checkout.session.completed") {
+    if (event.type === "account.updated") {
+      const account = event.data.object as Stripe.Account;
+      const ready = await refreshPayoutAccount(account.id);
+      console.log(`[stripe-webhook] payout account ${account.id} updated, ready=${ready}`);
+    } else if (event.type === "checkout.session.completed") {
       const session = event.data.object as Stripe.Checkout.Session;
       if (session.mode === "setup") {
         await markCardSaved(session.id);

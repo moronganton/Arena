@@ -106,7 +106,7 @@ export async function markCityTaxPaidManually(reservationId: string, amountCents
   for (const p of pending) {
     if (p.stripeSessionId && stripeConfigured()) {
       try {
-        await expireCheckoutSession(p.stripeSessionId);
+        await expireCheckoutSession(p.stripeSessionId, p.stripeAccountId);
       } catch (err) {
         console.error(`[city-tax] could not expire Stripe session ${p.stripeSessionId}:`, err);
       }

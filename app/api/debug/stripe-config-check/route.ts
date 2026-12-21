@@ -16,17 +16,22 @@ export async function GET(req: NextRequest) {
 
   const properties = await prisma.property.findMany({
     where: { ownerId: access.userId },
-    select: { id: true, name: true, cityTaxPerNight: true, channelProvider: true },
+    select: { id: true, name: true, cityTaxPerNight: true, channelProvider: true, stripeAccountId: true, stripeAccountType: true, stripeChargesEnabled: true },
   });
 
   return NextResponse.json({
     stripeSecretKeyPresent: !!secretKey,
     stripeSecretKeyPrefix: secretKey ? secretKey.slice(0, 7) : null, // "sk_test" vs "sk_live", nothing sensitive
     stripeWebhookSecretPresent: !!webhookSecret,
+    // Second endpoint, for events on owners' connected accounts (Stripe Connect).
+    stripeConnectWebhookSecretPresent: !!process.env.STRIPE_CONNECT_WEBHOOK_SECRET,
     properties: properties.map((p) => ({
       name: p.name,
       channelProvider: p.channelProvider,
       cityTaxPerNight: p.cityTaxPerNight,
+      payoutAccount: p.stripeAccountId
+        ? { type: p.stripeAccountType, ready: p.stripeChargesEnabled }
+        : "not connected (pays into the platform account)",
     })),
   });
 }

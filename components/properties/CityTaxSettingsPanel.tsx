@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
 import { Check, Save, RefreshCw, AlertTriangle } from "lucide-react";
+import PayoutAccountPanel from "@/components/properties/PayoutAccountPanel";
 
 interface PropertyTaxFields {
   id: string;
@@ -119,6 +120,7 @@ export default function CityTaxSettingsPanel({ propertyId }: { propertyId: strin
 
   return (
     <div className="bg-white rounded-2xl border border-slate-100 p-5">
+      <PayoutAccountPanel propertyId={propertyId} />
       {/* Always-visible record, so it's never ambiguous whether something is
           configured - a bare form with no persisted view left "did that
           actually stick?" unanswered until every field was re-checked. */}

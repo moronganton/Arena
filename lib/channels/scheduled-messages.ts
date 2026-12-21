@@ -90,7 +90,7 @@ export async function runScheduledMessages(now: Date = new Date()): Promise<{
       },
       include: {
         guest: { select: { name: true } },
-        property: { select: { name: true, address: true, cityTaxAutoChargeEnabled: true, cityTaxPerNight: true } },
+        property: { select: { name: true, address: true, cityTaxAutoChargeEnabled: true, cityTaxPerNight: true, stripeAccountId: true } },
         accessCodes: { where: { isActive: true }, orderBy: { createdAt: "desc" }, take: 1, select: { code: true } },
       },
       take: 100,

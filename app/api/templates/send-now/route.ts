@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
     where: { id: reservationId, property: { ownerId: session.user.id } },
     include: {
       guest: { select: { name: true } },
-      property: { select: { name: true, address: true, cityTaxAutoChargeEnabled: true, cityTaxPerNight: true } },
+      property: { select: { name: true, address: true, cityTaxAutoChargeEnabled: true, cityTaxPerNight: true, stripeAccountId: true } },
       accessCodes: { where: { isActive: true }, orderBy: { createdAt: "desc" }, take: 1, select: { code: true } },
     },
   });
