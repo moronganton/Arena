@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { renderTemplate, valuesFromReservation, SAMPLE_VALUES, type TemplateReservation } from "@/lib/templates";
+import { addCityTaxMergeValues } from "@/lib/city-tax-link";
+import { resolveAppOrigin } from "@/lib/app-url";
 import { sendTemplateCopyEmail } from "@/lib/notifications";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -34,6 +36,7 @@ export async function POST(req: NextRequest) {
     });
     if (!reservation) return NextResponse.json({ error: "Reservation not found" }, { status: 404 });
     values = valuesFromReservation(reservation as unknown as TemplateReservation, user?.name);
+    await addCityTaxMergeValues(body, values, reservation.id, resolveAppOrigin(req));
   }
 
   const rendered = renderTemplate(body, values).trim();

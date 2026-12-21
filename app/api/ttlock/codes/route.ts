@@ -1,3 +1,4 @@
+import { codeWindowForStay, lockTimeZone } from "@/lib/code-window";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -38,14 +39,22 @@ export async function POST(req: NextRequest) {
 
   const reservation = await prisma.reservation.findFirst({
     where: { id: reservationId, property: { ownerId: session!.user!.id } },
+    include: { property: { select: { timezone: true } } },
   });
   if (!reservation) return NextResponse.json({ error: "Reservation not found" }, { status: 404 });
 
   const { code, lockError } = await generateAccessCode({
     lockId,
     reservationId,
-    validFrom: reservation.checkIn,
-    validTo: reservation.checkOut,
+    // Same window as automatic codes: the lock's times, with the clock-change
+    // rule - not bare midnight dates.
+    ...codeWindowForStay({
+      checkIn: reservation.checkIn,
+      checkOut: reservation.checkOut,
+      checkInTime: lock.checkInTime,
+      checkOutTime: lock.checkOutTime,
+      timeZone: lockTimeZone(reservation.property.timezone),
+    }),
     accessToken,
   });
 

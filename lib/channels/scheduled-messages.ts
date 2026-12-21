@@ -3,6 +3,7 @@ import { deliverAiMessage } from "@/lib/ai";
 import { valuesFromReservation, renderTemplate, type TemplateReservation } from "@/lib/templates";
 import { cetHour, cetDayStartUtc, cetDayStartInstant } from "@/lib/cet";
 import { resolveCityTaxCardLinkForTemplate } from "@/lib/city-tax";
+import { addCityTaxMergeValues } from "@/lib/city-tax-link";
 
 // Sends every template whose trigger is due for a reservation today. Pulled
 // out of app/api/cron/scheduled-messages/route.ts so both that HTTP route and
@@ -89,7 +90,7 @@ export async function runScheduledMessages(now: Date = new Date()): Promise<{
       },
       include: {
         guest: { select: { name: true } },
-        property: { select: { name: true, address: true, cityTaxAutoChargeEnabled: true, cityTaxPerNight: true } },
+        property: { select: { name: true, address: true, cityTaxAutoChargeEnabled: true, cityTaxPerNight: true, stripeAccountId: true } },
         accessCodes: { where: { isActive: true }, orderBy: { createdAt: "desc" }, take: 1, select: { code: true } },
       },
       take: 100,
@@ -118,6 +119,7 @@ export async function runScheduledMessages(now: Date = new Date()): Promise<{
           values["[City Tax Card Link]"] = await resolveCityTaxCardLinkForTemplate(r.id, r.property, appUrl);
         }
       }
+      await addCityTaxMergeValues(t.body, values, r.id, process.env.NEXTAUTH_URL?.replace(/\/$/, ""));
       const bodyText = renderTemplate(t.body, values).trim();
       if (!bodyText) continue;
 

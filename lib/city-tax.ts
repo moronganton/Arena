@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
+import { connectedAccountFor, requestOptions } from "@/lib/stripe-connect-route";
 
 // Bratislava-style local city tax (e.g. 3.5 EUR/guest/night), collected by
 // card via a Stripe Checkout link instead of the current manual bank
@@ -24,6 +25,11 @@ function stripe(): Stripe {
   if (!key) throw new Error("STRIPE_SECRET_KEY is not set");
   if (!client) client = new Stripe(key);
   return client;
+}
+
+// Shared client for the Stripe Connect helpers (lib/stripe-connect.ts).
+export function stripeApi(): Stripe {
+  return stripe();
 }
 
 export interface CityTaxQuote {
@@ -82,11 +88,28 @@ function computeCityTaxAmount(
 // assumption this code can't verify.
 export function quoteCityTax(
   property: { cityTaxPerNight: number | null; currency: string; cityTaxLogic?: string | null },
-  reservation: { checkIn: Date; checkOut: Date; adults: number; totalAmount?: number | null }
+  reservation: { checkIn: Date; checkOut: Date; adults: number; totalAmount?: number | null; cityTaxAmount?: number | null }
 ): CityTaxQuote | null {
-  if (!property.cityTaxPerNight) return null;
   const nights = nightsBetween(reservation.checkIn, reservation.checkOut);
   const guests = reservation.adults;
+  // The channel's own figure is the source of truth (Booking.com's "mestská
+  // daň" via Smoobu): it is exactly what the guest was shown, for the guests
+  // and rate the channel used, and needs no property setting at all. The
+  // property rate below is only an optional fallback for bookings that don't
+  // carry one (direct bookings, other channels) - unset means no city tax for
+  // those.
+  if (reservation.cityTaxAmount != null && reservation.cityTaxAmount > 0) {
+    const amountCents = Math.round(reservation.cityTaxAmount * 100);
+    return {
+      nights,
+      guests,
+      perNightCents: Math.round(amountCents / nights),
+      amountCents,
+      currency: property.currency,
+      description: `as calculated by the booking channel for ${nights} night(s), ${guests} guest(s)`,
+    };
+  }
+  if (!property.cityTaxPerNight) return null;
   const { amount, description } = computeCityTaxAmount(
     property.cityTaxLogic || "per_person_per_night",
     property.cityTaxPerNight,
@@ -114,7 +137,11 @@ const SESSION_REUSE_WINDOW_MS = 23 * 60 * 60 * 1000;
 export async function createOrReuseCityTaxCharge(
   reservationId: string,
   amountCentsOverride: number | undefined,
-  appUrl: string
+  appUrl: string,
+  // Where Stripe sends the payer afterwards. Defaults to the host's
+  // reservation page; the guest-facing /pay link passes its own public page,
+  // since a guest landing on the host24 login screen looks broken.
+  returnUrls?: { success: string; cancel: string }
 ): Promise<{ url: string; charge: { id: string; amountCents: number; currency: string; status: string } }> {
   const reservation = await prisma.reservation.findUniqueOrThrow({
     where: { id: reservationId },
@@ -125,9 +152,17 @@ export async function createOrReuseCityTaxCharge(
     where: { reservationId, status: "PENDING", createdAt: { gt: new Date(Date.now() - SESSION_REUSE_WINDOW_MS) } },
     orderBy: { createdAt: "desc" },
   });
-  if (pending?.stripeSessionId) {
-    const session = await stripe().checkout.sessions.retrieve(pending.stripeSessionId);
-    if (session.status === "open" && session.url) {
+  // The owner's connected Stripe account when the property has one ready;
+  // otherwise the platform account, as before.
+  const account = connectedAccountFor(reservation.property);
+  const successUrl = returnUrls?.success ?? `${appUrl}/reservations/${reservationId}?cityTax=paid`;
+  const cancelUrl = returnUrls?.cancel ?? `${appUrl}/reservations/${reservationId}?cityTax=cancelled`;
+
+  if (pending?.stripeSessionId && (pending.stripeAccountId ?? null) === account) {
+    const session = await stripe().checkout.sessions.retrieve(pending.stripeSessionId, undefined, requestOptions(account));
+    // Reused only when it returns the payer to the same place - a session the
+    // host created must not send a guest to the host's login page.
+    if (session.status === "open" && session.url && session.success_url === successUrl) {
       return { url: session.url, charge: { id: pending.id, amountCents: pending.amountCents, currency: pending.currency, status: pending.status } };
     }
   }
@@ -138,9 +173,6 @@ export async function createOrReuseCityTaxCharge(
   }
   const amountCents = amountCentsOverride ?? quote!.amountCents;
   if (amountCents <= 0) throw new Error("Amount must be greater than zero");
-
-  const successUrl = `${appUrl}/reservations/${reservationId}?cityTax=paid`;
-  const cancelUrl = `${appUrl}/reservations/${reservationId}?cityTax=cancelled`;
 
   const session = await stripe().checkout.sessions.create({
     mode: "payment",
@@ -161,7 +193,7 @@ export async function createOrReuseCityTaxCharge(
     success_url: successUrl,
     cancel_url: cancelUrl,
     metadata: { reservationId, propertyId: reservation.propertyId },
-  });
+  }, requestOptions(account));
 
   if (!session.url) throw new Error("Stripe did not return a Checkout URL");
 
@@ -174,6 +206,7 @@ export async function createOrReuseCityTaxCharge(
       nights: quote?.nights ?? nightsBetween(reservation.checkIn, reservation.checkOut),
       perNightCents: quote?.perNightCents ?? Math.round(amountCents / Math.max(1, nightsBetween(reservation.checkIn, reservation.checkOut))),
       stripeSessionId: session.id,
+      stripeAccountId: account,
       status: "PENDING",
     },
   });
@@ -181,9 +214,20 @@ export async function createOrReuseCityTaxCharge(
   return { url: session.url, charge: { id: charge.id, amountCents: charge.amountCents, currency: charge.currency, status: charge.status } };
 }
 
+// Closes an open Checkout page so it can no longer take a payment.
+export async function expireCheckoutSession(sessionId: string, accountId?: string | null): Promise<void> {
+  const opts = requestOptions(accountId);
+  const session = await stripe().checkout.sessions.retrieve(sessionId, undefined, opts);
+  if (session.status === "open") await stripe().checkout.sessions.expire(sessionId, undefined, opts);
+}
+
 export async function markCityTaxPaid(stripeSessionId: string, paymentIntentId: string | null): Promise<void> {
+  // CANCELED too: a guest can finish paying on a page that was closed a
+  // moment earlier (e.g. the host just marked the stay paid by transfer).
+  // The money was taken, so it must show as PAID - two PAID rows then tell
+  // the host to refund one.
   await prisma.cityTaxCharge.updateMany({
-    where: { stripeSessionId, status: "PENDING" },
+    where: { stripeSessionId, status: { in: ["PENDING", "CANCELED"] } },
     data: { status: "PAID", paidAt: new Date(), stripePaymentIntentId: paymentIntentId },
   });
 }
@@ -383,10 +427,14 @@ export async function chargeSavedCard(
 // link can never take down an entire template send.
 export async function resolveCityTaxCardLinkForTemplate(
   reservationId: string,
-  property: { cityTaxAutoChargeEnabled: boolean; cityTaxPerNight: number | null },
+  property: { cityTaxAutoChargeEnabled: boolean; cityTaxPerNight: number | null; stripeAccountId?: string | null },
   appUrl: string
 ): Promise<string> {
   if (!property.cityTaxAutoChargeEnabled || property.cityTaxPerNight == null) return "";
+  // Saved cards live on the platform account, so charging one would pay the
+  // city tax to the platform instead of the owner. Owners' properties use
+  // the payment link only.
+  if (property.stripeAccountId) return "";
   try {
     const { url } = await createOrReuseCardSetupLink(reservationId, appUrl);
     return url;
@@ -396,8 +444,20 @@ export async function resolveCityTaxCardLinkForTemplate(
   }
 }
 
+// Two Stripe endpoints can point at the same URL: the platform's own events
+// (STRIPE_WEBHOOK_SECRET) and events from owners' connected accounts
+// (STRIPE_CONNECT_WEBHOOK_SECRET). Each signs with its own secret, so the
+// event is accepted if either verifies.
 export function verifyStripeWebhookSignature(rawBody: string, signature: string): Stripe.Event {
-  const secret = process.env.STRIPE_WEBHOOK_SECRET;
-  if (!secret) throw new Error("STRIPE_WEBHOOK_SECRET is not set");
-  return stripe().webhooks.constructEvent(rawBody, signature, secret);
+  const secrets = [process.env.STRIPE_WEBHOOK_SECRET, process.env.STRIPE_CONNECT_WEBHOOK_SECRET].filter(Boolean) as string[];
+  if (secrets.length === 0) throw new Error("STRIPE_WEBHOOK_SECRET is not set");
+  let lastError: unknown;
+  for (const secret of secrets) {
+    try {
+      return stripe().webhooks.constructEvent(rawBody, signature, secret);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
 }
